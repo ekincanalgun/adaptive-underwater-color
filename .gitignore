@@ -5,6 +5,7 @@ __pycache__/
 data/raw/
 data/reference/
 data/challenging/
+data/_downloads/
 results/
 .vscode/
 

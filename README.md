@@ -54,13 +54,22 @@ python scripts/download_data.py --sets raw challenging # yalnızca seçilenler
 
 Zaten indirilmiş bir alt küme atlanır; yeniden indirmek için `--force` kullanın.
 
+**Arşivler şifreli RAR dosyalarıdır.** Windows'un kendi "Tümünü ayıkla" aracı bunları açamaz; betiğin arşivi açabilmesi için **7-Zip** kurulu olmalıdır:
+
+```bash
+winget install 7zip.7zip   # ya da https://www.7-zip.org
+```
+
+Açma başarısız olursa indirilen arşiv `data/_downloads/` içinde kalır; 7-Zip'i kurup betiği tekrar çalıştırdığınızda yeniden indirilmeden açılır.
+
 ### Elle indirme
 
 Google Drive indirme kotası dolduğunda otomatik indirme başarısız olabilir. Bu durumda:
 
 1. Resmî sayfaya gidin: <https://li-chongyi.github.io/proj_benchmark.html>
 2. İstediğiniz alt kümeyi Google Drive (veya Baidu Cloud) linkinden indirin.
-3. Arşivi açıp görüntüleri yukarıdaki tablodaki klasöre koyun.
+3. Arşivi 7-Zip veya WinRAR ile açın. Şifreler: raw `1234567`, reference `8901234`, challenging `5678901`.
+4. Görüntüleri yukarıdaki tablodaki klasöre koyun.
 
 ### Kullanım koşulları
 
