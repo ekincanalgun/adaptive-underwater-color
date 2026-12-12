@@ -4,6 +4,10 @@ Kullanım (repo klasöründe, sanal ortam açıkken):
     python scripts/run_experiments.py                  # 40 fotoğraf, bütün yöntemler
     python scripts/run_experiments.py --limit 3        # hızlı deneme: ilk 3 fotoğraf
     python scripts/run_experiments.py --save-images    # sonuç görüntülerini de kaydet
+    python scripts/run_experiments.py --no-tune        # eşik seçimini atla, config.py'dekini kullan
+
+Önce harmanlama eşikleri (blend_s0, blend_s1) YALNIZCA ayar fotoğraflarıyla seçilir,
+sonra bütün fotoğraflar seçilen eşiklerle çalıştırılır.
 
 Çıktılar (results/ klasörü):
     scores_per_image.csv   her fotoğraf × her yöntem için PSNR, SSIM, UCIQE
@@ -32,15 +36,25 @@ from uwenhance.metrics import evaluate  # noqa: E402
 
 P = Params()
 
-# Her yöntem: ad → (açıklama, görüntüyü alıp sonucu döndüren fonksiyon)
-METHODS = {
-    "girdi":        ("Hiç işlem yok (ham fotoğraf)",           lambda img: img),
-    "global":       ("Tüm fotoğrafa tek ayar (gri dünya+CLAHE)", lambda img: global_gray_world(img, P)),
-    "bizim":        ("Bizim yöntem, her şey açık",              lambda img: enhance(img, P).output),
-    "agirliksiz":   ("Bizim yöntem, iyi bölgeleri de düzeltir",  lambda img: enhance(img, P.with_(use_weight=False)).output),
-    "yumusatmasiz": ("Bizim yöntem, kareler arası yumuşatma yok", lambda img: enhance(img, P.with_(use_smoothing=False)).output),
-    "clahesiz":     ("Bizim yöntem, son rötuş (CLAHE) yok",     lambda img: enhance(img, P.with_(use_postprocess=False)).output),
-}
+# Harmanlama eşikleri için denenecek adaylar (blend_s0, blend_s1).
+# Seçim YALNIZCA ayar ("tune:") fotoğraflarının PSNR ortalamasına göre yapılır.
+BLEND_CANDIDATES = [(0.05, 0.20), (0.10, 0.25), (0.15, 0.30), (0.20, 0.35), (0.25, 0.40), (0.30, 0.50)]
+
+
+def make_methods(p: Params) -> dict:
+    """Her yöntem: ad → (açıklama, görüntüyü alıp sonucu döndüren fonksiyon)."""
+    return {
+        "girdi":        ("Hiç işlem yok (ham fotoğraf)",              lambda img: img),
+        "global":       ("Tüm fotoğrafa tek ayar (gri dünya+CLAHE)",  lambda img: global_gray_world(img, p)),
+        "bizim":        ("Bizim yöntem, her şey açık",                lambda img: enhance(img, p).output),
+        "harmansiz":    ("Bizim yöntem, global harmanlama yok",       lambda img: enhance(img, p.with_(use_global_blend=False)).output),
+        "agirliksiz":   ("Bizim yöntem, iyi bölgeleri de düzeltir",   lambda img: enhance(img, p.with_(use_weight=False)).output),
+        "yumusatmasiz": ("Bizim yöntem, kareler arası yumuşatma yok", lambda img: enhance(img, p.with_(use_smoothing=False)).output),
+        "clahesiz":     ("Bizim yöntem, son rötuş (CLAHE) yok",       lambda img: enhance(img, p.with_(use_postprocess=False)).output),
+    }
+
+
+METHODS = make_methods(P)
 
 
 def read_subset(path: Path) -> list[dict]:
@@ -111,6 +125,30 @@ def print_table(summary: list[dict]) -> None:
               f"{fmt(r['ssim'], 3):>8}{fmt(r['uciqe'], 3):>8}")
 
 
+def tune_blend(items: list[dict], raw_dir: Path, ref_dir: Path, p: Params) -> Params:
+    """Harmanlama eşiklerini yalnızca ayar fotoğraflarıyla seçer (test fotoğraflarına bakmadan)."""
+    pairs = []
+    for it in items:
+        if it["tune"] and (raw_dir / it["name"]).exists():
+            img, ref = load_pair(raw_dir, ref_dir, it["name"])
+            if ref is not None:
+                pairs.append((img, ref))
+    if not pairs:
+        print("Ayar fotoğraflarının referansı yok; config.py'deki eşikler kullanılıyor.")
+        return p
+    print(f"\nHarmanlama eşikleri {len(pairs)} ayar fotoğrafıyla seçiliyor:")
+    best, best_key = p, None
+    for s0, s1 in BLEND_CANDIDATES:
+        cand = p.with_(blend_s0=s0, blend_s1=s1)
+        scores = [evaluate(enhance(img, cand).output, ref) for img, ref in pairs]
+        key = (float(np.mean([s["psnr"] for s in scores])), float(np.mean([s["ssim"] for s in scores])))
+        print(f"  s0={s0:.2f} s1={s1:.2f}  PSNR {key[0]:.2f}  SSIM {key[1]:.3f}")
+        if best_key is None or key > best_key:
+            best, best_key = cand, key
+    print(f"Seçilen: blend_s0={best.blend_s0}, blend_s1={best.blend_s1}\n")
+    return best
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Deneyleri çalıştırıp puan tablosu çıkarır.")
     ap.add_argument("--raw", type=Path, default=ROOT / "data" / "raw")
@@ -119,11 +157,15 @@ def main() -> None:
     ap.add_argument("--out", type=Path, default=ROOT / "results")
     ap.add_argument("--limit", type=int, default=0, help="Yalnızca ilk N fotoğraf (hızlı deneme)")
     ap.add_argument("--save-images", action="store_true", help="Sonuç görüntülerini de kaydet")
+    ap.add_argument("--no-tune", action="store_true", help="Eşik seçimi yapma, config.py'dekini kullan")
     args = ap.parse_args()
 
     items = read_subset(args.subset)
     if args.limit:
         items = items[:args.limit]
+    global METHODS
+    p = P if args.no_tune else tune_blend(read_subset(args.subset), args.raw, args.ref, P)
+    METHODS = make_methods(p)
     print(f"{len(items)} fotoğraf, {len(METHODS)} yöntem.")
 
     rows, missing = [], []
@@ -133,12 +175,13 @@ def main() -> None:
             missing.append(it["name"])
             continue
         img, ref = load_pair(args.raw, args.ref, it["name"])
-        print(f"[{k}/{len(items)}] {it['name']} (grup {it['group']}{', ayar' if it['tune'] else ''})")
+        beta = enhance(img, p).beta
+        print(f"[{k}/{len(items)}] {it['name']} (grup {it['group']}{', ayar' if it['tune'] else ''})  β={beta:.2f}")
         for method, (_, fn) in METHODS.items():
             out = fn(img)
             s = evaluate(out, ref)
             rows.append({"image": it["name"], "group": it["group"], "tune": int(it["tune"]),
-                         "method": method,
+                         "method": method, "beta": round(beta, 3),
                          "psnr": round(s["psnr"], 4) if "psnr" in s else "",
                          "ssim": round(s["ssim"], 4) if "ssim" in s else "",
                          "uciqe": round(s["uciqe"], 4)})
@@ -156,7 +199,8 @@ def main() -> None:
     if summary:
         write_csv(args.out / "summary.csv", summary)
         print_table(summary)
-    print(f"\nBitti ({time.time() - start:.0f} sn). Tablolar: {args.out}")
+    print(f"\nKullanılan harmanlama eşikleri: blend_s0={p.blend_s0}, blend_s1={p.blend_s1}")
+    print(f"Bitti ({time.time() - start:.0f} sn). Tablolar: {args.out}")
     print("Yöntemler:")
     for m, (desc, _) in METHODS.items():
         print(f"  {m:<14}{desc}")

@@ -4,7 +4,9 @@ import pytest
 from uwenhance.config import Params
 from uwenhance.rule import compute_correction, distortion_score, smoothstep
 
-P = Params()
+# Dokümandaki sayısal örnek ilk sınırla (kırmızı en fazla 2,5) yazıldı; 1. ayar turunda
+# varsayılan 1,8 yapıldı. Örnek bozulmasın diye testte eski sınır açıkça veriliyor.
+P = Params().with_(red_gain_range=(1.0, 2.5))
 
 
 def test_smoothstep_edges():
