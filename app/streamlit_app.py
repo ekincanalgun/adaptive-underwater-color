@@ -3,14 +3,28 @@
 Yerelde çalıştırma (repo klasöründe, sanal ortam açıkken):
     streamlit run app/streamlit_app.py
 
+Sayfanın bölümleri:
+    - Başlık alanı (deniz renginde bant) ve yan panel (ayarlar + kısa açıklama)
+    - Yükleme alanı: birden fazla fotoğraf yüklenebilir; hiç fotoğraf yoksa örnek fotoğraflar denenebilir
+    - Sonuç: puan kartları + sekmeler (kaydırmalı önce/sonra, yan yana, klasik yöntemle kıyas,
+      bölge haritası, renk dağılımı, nasıl çalışır)
+    - İndirme: seçilen fotoğraf tam boyutta; birden fazla fotoğraf varsa hepsi tek ZIP içinde
+
 Yüklenen fotoğraflar diske kaydedilmez; yalnızca bellekte işlenir ve sayfa kapanınca kaybolur.
 """
+import base64
+import io
 import sys
+import time
+import zipfile
 from dataclasses import replace
 from pathlib import Path
 
+import altair as alt
 import numpy as np
+import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
@@ -25,10 +39,89 @@ P_VISUAL = Params.visual()   # sis giderme + kırmızı freni + su haritası aç
 P_PLAIN = Params()          # deneylerde ölçülen sade ayarlar
 FORMATS = {"PNG (kayıpsız)": "png", "JPEG (küçük dosya)": "jpeg", "TIFF (kayıpsız)": "tiff"}
 MIME = {"png": "image/png", "jpeg": "image/jpeg", "tiff": "image/tiff"}
+EXT = {"png": "png", "jpeg": "jpg", "tiff": "tiff"}
 PREVIEW_SIDE = 1280   # ekranda gösterilen boyut (indirilen dosya tam boyuttadır)
+SLIDER_HEIGHT = 560   # kaydırmalı karşılaştırmanın en büyük yüksekliği (piksel)
+ZIP_LIMIT = 12        # "hepsini indir" en fazla bu kadar fotoğrafı işler
+EXAMPLE_DIR = Path(__file__).resolve().parent / "ornekler"
+EXAMPLES = {           # dosya adı → ekranda görünen ad
+    "mercan.jpg": "Yeşil sudaki mercanlar",
+    "dalgic.jpg": "Dalgıç ve amfora",
+    "sisli-resif.jpg": "Sisli resif",
+    "bulanik-dip.jpg": "Bulanık deniz dibi",
+}
 
 
-@st.cache_data(show_spinner=False, max_entries=6)
+# ---------------------------------------------------------------------------
+# Görünüm (CSS): renkler .streamlit/config.toml'daki temayla uyumlu
+# ---------------------------------------------------------------------------
+CSS = """
+<style>
+.block-container {padding-top: 3.4rem; max-width: 1250px;}
+.hero {
+    background: linear-gradient(120deg, #023e8a 0%, #0077b6 45%, #00b4d8 100%);
+    border-radius: 18px; padding: 30px 34px 26px 34px; color: #ffffff; margin-bottom: 1.2rem;
+    box-shadow: 0 8px 24px rgba(2, 62, 138, 0.18);
+}
+.hero h1 {color: #ffffff; font-size: 2.1rem; margin: 0 0 6px 0; padding: 0; line-height: 1.2;}
+.hero p {color: #e6f6fb; font-size: 1.05rem; margin: 0; max-width: 820px;}
+.hero .chips {margin-top: 14px;}
+.hero .chip {
+    display: inline-block; background: rgba(255,255,255,0.16); border: 1px solid rgba(255,255,255,0.35);
+    border-radius: 999px; padding: 3px 12px; margin: 4px 6px 0 0; font-size: 0.88rem; color: #ffffff;
+}
+.step-card {
+    background: #ffffff; border: 1px solid #d5e6ef; border-radius: 14px; padding: 16px 18px; height: 100%;
+}
+.step-card .num {
+    display: inline-flex; width: 28px; height: 28px; border-radius: 50%; background: #0077b6; color: #fff;
+    align-items: center; justify-content: center; font-weight: 700; margin-bottom: 8px;
+}
+.step-card h4 {margin: 0 0 4px 0; padding: 0; font-size: 1.02rem; color: #0b2537;}
+.step-card p {margin: 0; color: #43606f; font-size: 0.93rem;}
+.mode-badge {
+    background: #e8f6ee; border: 1px solid #b7e1c7; color: #14532d; border-radius: 12px;
+    padding: 10px 14px; margin: 4px 0 14px 0; font-size: 0.97rem;
+}
+div[data-testid="stMetric"] {
+    background: #ffffff; border: 1px solid #d5e6ef; border-radius: 14px; padding: 12px 16px;
+}
+.footer {color: #6b8796; font-size: 0.85rem; text-align: center; margin-top: 8px;}
+</style>
+"""
+
+HERO = """
+<div class="hero">
+  <h1>🌊 Su Altı Fotoğraflarında Bölgesel Renk Düzeltme</h1>
+  <p>Su altında kırmızı ışık ilk birkaç metrede emilir, bu yüzden fotoğraflar mavi ya da yeşil görünür.
+  Bu araç fotoğrafı 64 bölgeye ayırır, her bölgenin ne kadar bozulduğunu ölçer ve
+  <b>yalnızca gereken yerleri, gerektiği kadar</b> düzeltir.</p>
+  <div class="chips">
+    <span class="chip">🎯 Bölge bölge düzeltme</span>
+    <span class="chip">🪸 Doğal renkleri korur</span>
+    <span class="chip">🌫️ Sis giderme</span>
+    <span class="chip">🖼️ Tam boyutta indirme</span>
+  </div>
+</div>
+"""
+
+
+# ---------------------------------------------------------------------------
+# Hesaplama (önbellekli: aynı fotoğraf ikinci kez hesaplanmaz)
+# ---------------------------------------------------------------------------
+def channel_histograms(img: np.ndarray, bins: int = 64) -> pd.DataFrame:
+    """Her renk kanalı için parlaklık dağılımı (yüzde olarak). Grafik için uzun tablo döndürür."""
+    edges = np.linspace(0.0, 1.0, bins + 1)
+    centers = (edges[:-1] + edges[1:]) / 2
+    rows = []
+    for i, kanal in enumerate(["Kırmızı", "Yeşil", "Mavi"]):
+        counts, _ = np.histogram(np.clip(img[..., i], 0, 1), bins=edges)
+        share = counts / max(counts.sum(), 1) * 100
+        rows.append(pd.DataFrame({"parlaklik": centers * 255, "oran": share, "kanal": kanal}))
+    return pd.concat(rows, ignore_index=True)
+
+
+@st.cache_data(show_spinner=False, max_entries=8)
 def process(data: bytes, visual: bool) -> dict:
     """Fotoğrafı okur, iyileştirir, karşılaştırma ve puanları hazırlar.
 
@@ -37,7 +130,9 @@ def process(data: bytes, visual: bool) -> dict:
     """
     P = P_VISUAL if visual else P_PLAIN
     img = decode_image(data, P.output_max_side)
+    t0 = time.perf_counter()
     res = enhance(img, P)
+    seconds = time.perf_counter() - t0
     small_in = resize_max_side(img, P.max_side)
     small_out = resize_max_side(res.output, P.max_side)
     preview_in = resize_max_side(img, PREVIEW_SIDE)
@@ -48,17 +143,45 @@ def process(data: bytes, visual: bool) -> dict:
     return {
         "original": preview_in,
         "output": preview_out,
-        "full_output": res.output,
+        # Tam boyutlu sonuç 0-255 tamsayı olarak tutulur (ondalıklı sayıya göre 4 kat az bellek)
+        "full_output": np.clip(res.output * 255.0 + 0.5, 0, 255).astype(np.uint8),
         "size": f"{img.shape[1]} × {img.shape[0]}",
         "global": resize_max_side(global_gray_world(small_in, P), PREVIEW_SIDE),
         "beta": res.beta,
         # β ≈ 0 ise bütün fotoğrafa tek ayar uygulanır; "dokunulmayan bölge" anlamını yitirir
-        "untouched": int((res.correction.weight == 0).sum()) if res.beta > 0.95 else None,
+        "untouched": int((res.correction.weight == 0).sum()),
         "regions": int(res.correction.weight.size),
         "uciqe_before": uciqe(small_in),
         "uciqe_after": uciqe(small_out),
+        "hist_before": channel_histograms(small_in),
+        "hist_after": channel_histograms(small_out),
+        "seconds": seconds,
         "result": slim,
     }
+
+
+@st.cache_data(show_spinner=False, max_entries=8)
+def encoded(data: bytes, visual: bool, fmt: str) -> bytes:
+    """Tam boyutlu sonucu seçilen dosya biçimine çevirir (önbellekli; her tıklamada yeniden yapılmaz)."""
+    full = process(data, visual)["full_output"]
+    return encode_image(full.astype(np.float32) / 255.0, fmt)
+
+
+@st.cache_data(show_spinner=False)
+def thumbnail(path: str, width: int = 480, height: int = 320) -> np.ndarray:
+    """Örnek fotoğrafın ortasından 3:2 oranında bir parça keser; böylece kartlar aynı boyda olur."""
+    img = decode_image(Path(path).read_bytes())
+    h, w = img.shape[:2]
+    target = width / height
+    if w / h > target:            # fazla geniş: yanlardan kes
+        new_w = int(h * target)
+        x0 = (w - new_w) // 2
+        img = img[:, x0:x0 + new_w]
+    else:                         # fazla uzun: üstten ve alttan kes
+        new_h = int(w / target)
+        y0 = (h - new_h) // 2
+        img = img[y0:y0 + new_h]
+    return resize_max_side(img, width)
 
 
 def mode_text(beta: float) -> str:
@@ -70,67 +193,241 @@ def mode_text(beta: float) -> str:
     return f"Karışık durum: düzeltmenin %{beta * 100:.0f} kadarı bölgesel, kalanı tek ayar."
 
 
+# ---------------------------------------------------------------------------
+# Görsel parçalar
+# ---------------------------------------------------------------------------
+def to_data_url(img: np.ndarray, quality: int = 90) -> str:
+    """Görüntüyü sayfaya gömülebilecek JPEG metnine (base64) çevirir."""
+    raw = encode_image(img, "jpeg", quality)
+    return "data:image/jpeg;base64," + base64.b64encode(raw).decode("ascii")
+
+
+def compare_slider(before: np.ndarray, after: np.ndarray) -> None:
+    """Önce/sonra fotoğraflarını üst üste koyar; ortadaki çizgi sürüklenerek karşılaştırılır.
+
+    Benzetme: iki fotoğraf üst üste duran iki kâğıt gibi. Üstteki kâğıdın (Önce) ne kadarını
+    göstereceğimizi çizgi belirler; çizginin solu eski hâl, sağı yeni hâl.
+    """
+    h, w = before.shape[:2]
+    max_h = SLIDER_HEIGHT - 20
+    html = f"""
+    <style>
+      body {{margin: 0; font-family: sans-serif;}}
+      .wrap {{position: relative; margin: 4px auto; aspect-ratio: {w} / {h};
+              width: min(100%, {max_h * w / h:.0f}px); border-radius: 14px; overflow: hidden;
+              box-shadow: 0 6px 18px rgba(2,62,138,0.18); user-select: none; touch-action: none;
+              cursor: ew-resize;}}
+      .wrap img {{position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
+                  pointer-events: none;}}
+      #before {{clip-path: inset(0 50% 0 0);}}
+      .line {{position: absolute; top: 0; bottom: 0; left: 50%; width: 3px; margin-left: -1.5px;
+               background: #ffffff; box-shadow: 0 0 6px rgba(0,0,0,0.45); pointer-events: none;}}
+      .knob {{position: absolute; top: 50%; left: 50%; width: 42px; height: 42px; margin: -21px 0 0 -21px;
+               border-radius: 50%; background: #ffffff; color: #0077b6; font-weight: 700; font-size: 18px;
+               display: flex; align-items: center; justify-content: center; pointer-events: none;
+               box-shadow: 0 2px 8px rgba(0,0,0,0.35);}}
+      .tag {{position: absolute; top: 12px; padding: 4px 12px; border-radius: 999px; font-size: 13px;
+              color: #fff; background: rgba(0,0,0,0.55); pointer-events: none;}}
+      .tag.l {{left: 12px;}}
+      .tag.r {{right: 12px; background: rgba(0,119,182,0.85);}}
+    </style>
+    <div class="wrap" id="wrap">
+      <img id="after" src="{to_data_url(after)}" alt="Sonra">
+      <img id="before" src="{to_data_url(before)}" alt="Önce">
+      <div class="line" id="line"></div>
+      <div class="knob" id="knob">⇆</div>
+      <span class="tag l">Önce</span><span class="tag r">Sonra</span>
+    </div>
+    <script>
+      const wrap = document.getElementById('wrap');
+      const set = (x) => {{
+        const r = wrap.getBoundingClientRect();
+        const p = Math.min(100, Math.max(0, (x - r.left) / r.width * 100));
+        document.getElementById('before').style.clipPath = `inset(0 ${{100 - p}}% 0 0)`;
+        document.getElementById('line').style.left = p + '%';
+        document.getElementById('knob').style.left = p + '%';
+      }};
+      let down = false;
+      wrap.addEventListener('pointerdown', e => {{ down = true; wrap.setPointerCapture(e.pointerId); set(e.clientX); }});
+      wrap.addEventListener('pointermove', e => {{ if (down) set(e.clientX); }});
+      wrap.addEventListener('pointerup', () => {{ down = false; }});
+      wrap.addEventListener('pointercancel', () => {{ down = false; }});
+    </script>
+    """
+    components.html(html, height=SLIDER_HEIGHT)
+
+
+def histogram_chart(df: pd.DataFrame, title: str, y_max: float) -> alt.Chart:
+    """Tek bir fotoğrafın kırmızı/yeşil/mavi dağılım çizgileri (iki grafik aynı y ölçeğini kullanır)."""
+    colors = alt.Scale(domain=["Kırmızı", "Yeşil", "Mavi"], range=["#d62828", "#2a9d4b", "#1d6fd1"])
+    return (
+        alt.Chart(df, title=title)
+        .mark_line(strokeWidth=2, interpolate="monotone")
+        .encode(
+            x=alt.X("parlaklik:Q", title="Parlaklık (0 = siyah, 255 = en parlak)",
+                    scale=alt.Scale(domain=[0, 255]), axis=alt.Axis(grid=False)),
+            y=alt.Y("oran:Q", title="Piksellerin yüzdesi", scale=alt.Scale(domain=[0, y_max]),
+                    axis=alt.Axis(gridOpacity=0.35)),
+            color=alt.Color("kanal:N", scale=colors, title=None, legend=alt.Legend(orient="top", direction="horizontal")),
+            tooltip=[alt.Tooltip("kanal:N", title="Kanal"),
+                     alt.Tooltip("parlaklik:Q", title="Parlaklık", format=".0f"),
+                     alt.Tooltip("oran:Q", title="Yüzde", format=".2f")],
+        )
+        .properties(height=280)
+    )
+
+
+def step_cards(steps: list[tuple[str, str]]) -> None:
+    """Numaralı küçük kartlar (ör. 'Nasıl çalışır?' adımları)."""
+    cols = st.columns(len(steps))
+    for i, (col, (head, body)) in enumerate(zip(cols, steps), start=1):
+        col.markdown(f'<div class="step-card"><div class="num">{i}</div><h4>{head}</h4><p>{body}</p></div>',
+                     unsafe_allow_html=True)
+
+
+def footer() -> None:
+    st.markdown('<p class="footer">Sayısal Görüntü İşleme dersi dönem projesi · '
+                'Veri seti: UIEB (Li ve ark., 2019)</p>', unsafe_allow_html=True)
+
+
+HOW_STEPS = [
+    ("Bölgelere ayır", "Fotoğraf 8 × 8 = 64 kareye bölünür. Her karenin renk ortalaması ölçülür."),
+    ("Bozulmayı ölç", "Kare ne kadar maviye ya da yeşile kaymış? Çevresinden farklı renkte bir nesne mi? "
+                      "Buna göre 0 ile 1 arasında bir puan alır."),
+    ("Gerektiği kadar düzelt", "Bozuk karelerde kırmızı geri getirilir, iyi karelere dokunulmaz. "
+                               "Kare sınırları yumuşatılır ki ek yeri görünmesin."),
+    ("Son rötuş", "Soluk yerlere bölgeye göre kontrast eklenir, gerekirse sis perdesi kaldırılır."),
+]
+
+
+# ---------------------------------------------------------------------------
+# Sayfa
+# ---------------------------------------------------------------------------
 st.set_page_config(page_title="Su Altı Renk Düzeltme", page_icon="🌊", layout="wide")
+st.markdown(CSS, unsafe_allow_html=True)
+st.markdown(HERO, unsafe_allow_html=True)
 
-st.title("Su Altı Fotoğraflarında Bölgesel Renk Düzeltme")
-st.write(
-    "Su altında kırmızı ışık ilk birkaç metrede emilir; bu yüzden fotoğraflar mavi ya da yeşil görünür. "
-    "Bu araç fotoğrafı 64 bölgeye ayırır, her bölgenin ne kadar bozuk olduğunu ölçer ve "
-    "**yalnızca gereken yerleri, gerektiği kadar** düzeltir. Hiçbir ayar yapmanız gerekmez."
-)
+with st.sidebar:
+    st.header("⚙️ Ayarlar")
+    visual = st.toggle("Görsel mod (önerilir)", value=True,
+                       help="Açıkken sis perdesi kaldırılır, kırmızının pembeye taşması frenlenir. "
+                            "Kapalıyken deneylerde ölçtüğümüz sade ayarlar kullanılır.")
+    st.caption("Görsel mod göze en güzel sonucu verir. Sade mod, rapordaki PSNR/SSIM "
+               "sonuçlarını üreten ayarlardır.")
+    fmt_label = st.radio("İndirme biçimi", list(FORMATS), index=0)
+    fmt = FORMATS[fmt_label]
+    st.divider()
+    st.subheader("🔒 Gizlilik")
+    st.caption("Yüklediğiniz fotoğraflar hiçbir yere kaydedilmez; yalnızca bu sayfa açıkken bellekte işlenir.")
+    st.subheader("📐 Boyut")
+    st.caption("Analiz 640 piksellik küçük bir kopyada yapılır, düzeltme fotoğrafın kendi boyutunda "
+               "uygulanır (uzun kenar en fazla 3000 piksel).")
 
-uploaded = st.file_uploader(
-    "Bir su altı fotoğrafı yükleyin",
+uploads = st.file_uploader(
+    "Su altı fotoğraflarınızı yükleyin (birden fazla seçebilirsiniz)",
     type=["jpg", "jpeg", "png", "tif", "tiff", "bmp"],
-    help="Fotoğraf yalnızca bu oturumda, bellekte işlenir; hiçbir yere kaydedilmez.",
+    accept_multiple_files=True,
+    help="Fotoğraflar yalnızca bu oturumda, bellekte işlenir; hiçbir yere kaydedilmez.",
 )
-st.caption("Gizlilik: yüklediğiniz fotoğraflar sunucuda saklanmaz. Analiz 640 piksellik küçük bir kopyada yapılır, "
-           "düzeltme ise fotoğrafın kendi boyutunda uygulanır (uzun kenar en fazla 3000 piksel).")
 
-visual = st.toggle("Görsel mod: sis giderme ve renk koruma (önerilir)", value=True,
-                   help="Açıkken sis perdesi kaldırılır, kırmızının pembeye taşması frenlenir. "
-                        "Kapalıyken deneylerde ölçtüğümüz sade ayarlar kullanılır.")
+# Kaynak listesi: (ad, bayt). Yükleme varsa o, yoksa seçilen örnek fotoğraf kullanılır.
+items: list[tuple[str, bytes]] = [(u.name, u.getvalue()) for u in uploads or []]
+available_examples = [(f, label) for f, label in EXAMPLES.items() if (EXAMPLE_DIR / f).exists()]
 
-if uploaded is None:
-    st.info("Başlamak için yukarıdan bir fotoğraf seçin ya da sürükleyip bırakın.")
-    st.stop()
+if not items:
+    if available_examples:
+        st.markdown("##### Fotoğrafınız yok mu? Bir örnekle deneyin")
+        cols = st.columns(len(available_examples))
+        for col, (fname, label) in zip(cols, available_examples):
+            col.image(thumbnail(str(EXAMPLE_DIR / fname)), caption=label)
+            # on_click: düğmeye basılınca sayfa yeniden çizilmeden ÖNCE seçimi kaydeder,
+            # böylece seçilen örneğin düğmesi hemen mavi görünür
+            col.button("Bunu dene", key=f"ornek_{fname}", width="stretch",
+                       type="primary" if st.session_state.get("ornek") == fname else "secondary",
+                       on_click=st.session_state.__setitem__, args=("ornek", fname))
+    chosen = st.session_state.get("ornek")
+    if chosen and (EXAMPLE_DIR / chosen).exists():
+        items = [(chosen, (EXAMPLE_DIR / chosen).read_bytes())]
+    else:
+        st.markdown("##### Nasıl çalışır?")
+        step_cards(HOW_STEPS)
+        footer()
+        st.stop()
+
+# Birden fazla fotoğraf varsa hangisinin gösterileceği seçilir
+# Her yüklenen dosyanın kimliği (aynı adlı iki dosya karışmasın diye ad yerine kimlik kullanılır)
+names = [n for n, _ in items]
+ids = [getattr(u, "file_id", f"{u.name}-{u.size}") for u in uploads or []] or ["ornek"]
+pick = 0
+if len(items) > 1:
+    # En son yüklenen fotoğraf otomatik seçilir. Benzetme: masaya yeni bir fotoğraf konunca
+    # ona bakarız. Bunun için bir önceki çalışmadaki dosya listesi hatırlanır; listede yeni
+    # bir dosya belirirse seçim ona geçer. Yeni dosya yoksa (ör. biri silindiyse) mevcut seçim
+    # duruyorsa korunur, silinen fotoğraf seçiliyse en sondakine geçilir.
+    previous = st.session_state.get("onceki_dosyalar", [])
+    new_ids = [fid for fid in ids if fid not in previous]
+    if new_ids:
+        st.session_state["secim"] = new_ids[-1]
+    elif st.session_state.get("secim") not in ids:
+        st.session_state["secim"] = ids[-1]
+    st.session_state["onceki_dosyalar"] = ids
+    position = {fid: i for i, fid in enumerate(ids)}
+    chosen_id = st.selectbox(f"{len(items)} fotoğraf yüklendi. Göstermek istediğiniz:", ids, key="secim",
+                             format_func=lambda fid: f"{position[fid] + 1}. {names[position[fid]]}")
+    pick = position[chosen_id]
+else:
+    st.session_state["onceki_dosyalar"] = ids
+name, data = items[pick]
 
 try:
     with st.spinner("Fotoğraf inceleniyor ve düzeltiliyor..."):
-        r = process(uploaded.getvalue(), visual)
+        r = process(data, visual)
 except ValueError:
-    st.error("Bu dosya okunamadı. Lütfen geçerli bir JPG, PNG veya TIFF fotoğrafı yükleyin.")
+    st.error(f"'{name}' okunamadı. Lütfen geçerli bir JPG, PNG veya TIFF fotoğrafı yükleyin.")
     st.stop()
 
-col1, col2 = st.columns(2)
-col1.image(r["original"], caption="Önce", clamp=True)
-col2.image(r["output"], caption="Sonra", clamp=True)
+st.markdown(f"### 📷 {name}")
+st.markdown(f'<div class="mode-badge">✅ {mode_text(r["beta"])}</div>', unsafe_allow_html=True)
 
-st.success(mode_text(r["beta"]))
-
-m1, m2, m3 = st.columns(3)
+m1, m2, m3, m4 = st.columns(4)
 m1.metric("Renk canlılığı (UCIQE)", f"{r['uciqe_after']:.3f}",
           f"{r['uciqe_after'] - r['uciqe_before']:+.3f}",
-          help="Referans gerektirmeyen su altı kalite puanı; büyük = daha canlı ve kontrastlı.")
-m2.metric("Dokunulmayan bölge",
-          f"{r['untouched']} / {r['regions']}" if r["untouched"] is not None else "tek ayar",
-          help="Zaten iyi olduğu için hiç değiştirilmeyen bölge sayısı.")
+          help="Referans gerektirmeyen su altı kalite puanı; büyük = daha canlı ve kontrastlı. "
+               "Küçük ok, fotoğrafın önceki hâline göre farkı gösterir.")
+if r["beta"] > 0.95:
+    untouched_text = f"{r['untouched']} / {r['regions']}"
+elif r["beta"] < 0.05:
+    untouched_text = "tek ayar"
+else:
+    untouched_text = "karışık"
+m2.metric("Dokunulmayan bölge", untouched_text,
+          help="Zaten iyi olduğu için hiç değiştirilmeyen bölge sayısı. Düzeltmenin bir kısmı ya da tamamı "
+               "tek ayarla yapıldıysa her bölgeye biraz dokunulur; o zaman 'karışık' ya da 'tek ayar' yazar.")
 m3.metric("Bölgesellik (β)", f"{r['beta']:.2f}",
           help="0 = tüm fotoğrafa tek ayar, 1 = her bölge ayrı ayrı düzeltildi.")
+m4.metric("Boyut (piksel)", r["size"],
+          help=f"İndirilecek fotoğrafın boyutu. Düzeltme {r['seconds']:.1f} saniye sürdü.")
 
-fmt_label = st.selectbox("İndirme biçimi", list(FORMATS))
-fmt = FORMATS[fmt_label]
-name = Path(uploaded.name).stem + "_duzeltilmis." + ("jpg" if fmt == "jpeg" else fmt)
-st.download_button(f"Düzeltilmiş fotoğrafı indir ({r['size']} piksel)", data=encode_image(r["full_output"], fmt),
-                   file_name=name, mime=MIME[fmt], type="primary")
+tabs = st.tabs(["🔍 Kaydırarak karşılaştır", "🖼️ Yan yana", "⚖️ Klasik yöntemle",
+                "🗺️ Bölge haritası", "📊 Renk dağılımı", "❓ Nasıl çalışır?"])
 
-with st.expander("Tek ayarlı yöntemle karşılaştır"):
-    st.write("Soldaki, bütün fotoğrafa tek bir ayar uygulayan klasik yöntem; sağdaki bizim yöntem.")
+with tabs[0]:
+    st.caption("Fotoğrafın üzerine tıklayıp sağa sola sürükleyin: çizginin solu eski hâli, sağı yeni hâli.")
+    compare_slider(r["original"], r["output"])
+
+with tabs[1]:
     c1, c2 = st.columns(2)
-    c1.image(r["global"], caption="Tek ayar (gri dünya + CLAHE)", clamp=True)
-    c2.image(r["output"], caption="Bizim yöntem", clamp=True)
+    c1.image(r["original"], caption="Önce", clamp=True)
+    c2.image(r["output"], caption="Sonra", clamp=True)
 
-with st.expander("Bölge haritası: hangi bölge ne kadar bozuk, ne kadar düzeltildi?"):
+with tabs[2]:
+    st.write("Soldaki, bütün fotoğrafa **tek bir ayar** uygulayan klasik yöntem (gri dünya + CLAHE). "
+             "Sağdaki bizim yöntem. Fark en çok, fotoğrafın bir kısmı iyi bir kısmı bozuk olduğunda görünür.")
+    c1, c2 = st.columns(2)
+    c1.image(r["global"], caption="Klasik: tek ayar", clamp=True)
+    c2.image(r["output"], caption="Bizim yöntem: bölge bölge", clamp=True)
+
+with tabs[3]:
     st.write(
         "Her karenin içindeki sayı o bölgenin değeridir. **Bozulma skoru** yüksekse bölge çok bozuktur; "
         "**ağırlık** 0 ise bölgeye dokunulmamıştır; **kırmızı kazancı** kırmızının kaç katına çıkarıldığını gösterir. "
@@ -138,8 +435,59 @@ with st.expander("Bölge haritası: hangi bölge ne kadar bozuk, ne kadar düzel
         "**CLAHE miktarı a** bölgeye ne kadar kontrast eklendiğini, **kırmızı üst sınırı** da bölgenin "
         "parlaklığına göre kırmızının en fazla kaç katına çıkabileceğini gösterir."
     )
-    fig = report_figure(r["original"], r["result"])
-    st.pyplot(fig)
+    st.pyplot(report_figure(r["original"], r["result"]))
+
+with tabs[4]:
+    st.write(
+        "Bu grafikler her renk kanalındaki piksellerin ne kadar parlak olduğunu gösterir. "
+        "Su altında **kırmızı çizgi sola (karanlığa) yığılır**, çünkü kırmızı ışık suda emilir. "
+        "Düzeltmeden sonra üç çizginin birbirine yaklaşması, renklerin yeniden dengelendiği anlamına gelir. "
+        "Sisli fotoğraflarda çizgilerin biraz sola kayması da normaldir: sis perdesi kalkınca fotoğraf koyulaşır."
+    )
+    y_max = float(max(r["hist_before"]["oran"].max(), r["hist_after"]["oran"].max()) * 1.05)
+    c1, c2 = st.columns(2)
+    c1.altair_chart(histogram_chart(r["hist_before"], "Önce", y_max), width="stretch")
+    c2.altair_chart(histogram_chart(r["hist_after"], "Sonra", y_max), width="stretch")
+    with st.expander("Tablo olarak göster"):
+        table = (pd.concat([r["hist_before"].assign(durum="Önce"), r["hist_after"].assign(durum="Sonra")])
+                 .pivot_table(index="parlaklik", columns=["durum", "kanal"], values="oran").round(2))
+        st.dataframe(table, width="stretch")
+
+with tabs[5]:
+    step_cards(HOW_STEPS)
+    st.write("")
+    st.info("**Benzetme:** Klasik yöntem bütün odayı aynı boyayla boyayan bir boyacı gibidir. "
+            "Bizim yöntem ise önce duvarları tek tek inceler; sadece solmuş yerleri, solduğu kadar boyar "
+            "ve renkli tabloları (mercan, balık) boyamadan bırakır.")
 
 st.divider()
-st.caption("Sayısal Görüntü İşleme dersi dönem projesi · Kaynak veri seti: UIEB (Li ve ark., 2019)")
+d1, d2 = st.columns(2)
+out_name = Path(name).stem + "_duzeltilmis." + EXT[fmt]
+d1.download_button(f"⬇️ Bu fotoğrafı indir ({r['size']} piksel, {fmt_label.split()[0]})",
+                   data=encoded(data, visual, fmt), file_name=out_name, mime=MIME[fmt],
+                   type="primary", width="stretch")
+
+if len(items) > 1:
+    # ZIP, hangi fotoğraflar ve ayarlarla hazırlandığını bir "anahtar" ile hatırlar;
+    # fotoğraflar ya da ayarlar değişirse eski paket gösterilmez.
+    todo = items[:ZIP_LIMIT]
+    zip_key = (tuple(names[:ZIP_LIMIT]), tuple(len(b) for _, b in todo), visual, fmt)
+    if d2.button(f"📦 {len(todo)} fotoğrafın hepsini tek pakette hazırla (ZIP)", width="stretch"):
+        buf = io.BytesIO()
+        bar = st.progress(0.0, text="Fotoğraflar düzeltiliyor...")
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:
+            for k, (n, b) in enumerate(todo, start=1):
+                try:
+                    zf.writestr(f"{k:02d}_{Path(n).stem}_duzeltilmis.{EXT[fmt]}", encoded(b, visual, fmt))
+                except ValueError:
+                    st.warning(f"'{n}' okunamadı, atlandı.")
+                bar.progress(k / len(todo), text=f"{k} / {len(todo)} fotoğraf hazır")
+        st.session_state["zip"] = (zip_key, buf.getvalue())
+    if len(items) > ZIP_LIMIT:
+        st.caption(f"Bilgisayarı yormamak için pakete ilk {ZIP_LIMIT} fotoğraf konur.")
+    saved = st.session_state.get("zip")
+    if saved and saved[0] == zip_key:
+        d2.download_button("⬇️ ZIP dosyasını indir", data=saved[1],
+                           file_name="duzeltilmis_fotograflar.zip", mime="application/zip", width="stretch")
+
+footer()

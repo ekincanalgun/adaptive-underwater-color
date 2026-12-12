@@ -1,6 +1,11 @@
 [server]
-# En büyük yükleme boyutu (MB). Fotoğraflar zaten 640 piksele küçültülüyor.
-maxUploadSize = 20
+# En büyük yükleme boyutu (MB). Büyük fotoğraflar en fazla 3000 piksele küçültülerek işlenir.
+maxUploadSize = 50
 
 [theme]
-primaryColor = "#0077b6"
+base = "light"
+primaryColor = "#0077b6"            # butonlar, kaydırıcılar (deniz mavisi)
+backgroundColor = "#f5f9fc"         # sayfa zemini (çok açık mavi-gri)
+secondaryBackgroundColor = "#e4f0f6" # yan panel ve kutular
+textColor = "#0b2537"               # yazılar (koyu lacivert)
+font = "sans serif"
