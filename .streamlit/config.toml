@@ -1,0 +1,6 @@
+[server]
+# En büyük yükleme boyutu (MB). Fotoğraflar zaten 640 piksele küçültülüyor.
+maxUploadSize = 20
+
+[theme]
+primaryColor = "#0077b6"

@@ -4,9 +4,10 @@ import pytest
 from uwenhance.config import Params
 from uwenhance.rule import compute_correction, distortion_score, smoothstep
 
-# Dokümandaki sayısal örnek ilk sınırla (kırmızı en fazla 2,5) yazıldı; 1. ayar turunda
-# varsayılan 1,8 yapıldı. Örnek bozulmasın diye testte eski sınır açıkça veriliyor.
-P = Params().with_(red_gain_range=(1.0, 2.5))
+# Dokümandaki sayısal örnek ilk sınırla (kırmızı en fazla 2,5, sabit) yazıldı. Sonradan
+# varsayılanlar değişti (1. tur: 1,8; 3. tur: parlaklığa bağlı dinamik sınır ve doğal renk
+# koruma). Örnek bozulmasın diye testte eski kural açıkça veriliyor.
+P = Params().with_(red_gain_range=(1.0, 2.5), use_dynamic_red=False, use_color_protect=False)
 
 
 def test_smoothstep_edges():

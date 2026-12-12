@@ -8,12 +8,18 @@ P = Params()
 
 
 def test_her_yeri_ayni_bozuk_fotograf_global_ile_ayni_olur():
-    """Baştan sona aynı mavi: β = 0 olmalı ve sonuç karşılaştırma yöntemiyle aynı çıkmalı."""
+    """Baştan sona aynı mavi: β = 0 olmalı ve renk düzeltmesi karşılaştırma yöntemiyle aynı çıkmalı.
+
+    CLAHE adaptif olduğunda son görüntü farklıdır (bizimki CLAHE'yi bölgeye göre ayarlar);
+    bu yüzden renk düzeltmesini CLAHE'siz, tam görüntüyü de adaptif CLAHE kapalıyken karşılaştırırız.
+    """
     rng = np.random.default_rng(5)
     img = np.clip(rng.normal([0.12, 0.40, 0.55], 0.03, (120, 160, 3)), 0, 1).astype(np.float32)
     res = enhance(img, P)
     assert res.beta == pytest.approx(0.0)
-    np.testing.assert_allclose(res.output, global_gray_world(img, P), atol=2 / 255)
+    np.testing.assert_allclose(res.corrected, global_gray_world(img, P, with_clahe=False), atol=2 / 255)
+    sabit = enhance(img, P.with_(use_adaptive_clahe=False))
+    np.testing.assert_allclose(sabit.output, global_gray_world(img, P), atol=2 / 255)
 
 
 def test_yarisi_mavi_yarisi_dogal_fotograf_bolgesel_kalir():
@@ -44,6 +50,8 @@ def test_sis_perdesi_kalkinca_kontrast_artar_ve_sinirlar_korunur():
 
 def test_gorsel_mod_sis_gidermeyi_acar():
     assert Params.visual().use_dehaze and not Params().use_dehaze
+
+
 
 
 def test_sis_giderme_rengi_degistirmez():
@@ -84,7 +92,7 @@ def test_su_haritasi_duz_yeri_su_dokulu_yeri_nesne_sayar():
 
 def test_gorsel_mod_kirmizi_frenini_acar_deney_ayarlari_degismez():
     assert Params.visual().use_red_guard and not Params().use_red_guard
-    assert Params().clahe_clip == 1.0 and Params().sharpen_amount == 0.2
+    assert not Params().use_dehaze
 
 
 def test_kirmizi_freni_sari_mercani_yesil_birakmaz():

@@ -3,6 +3,9 @@
 Kullanım:
     python scripts/enhance_one.py data/raw/10_img_.png
     python scripts/enhance_one.py data/raw/10_img_.png -o outputs/sonuc.tiff --report
+    python scripts/enhance_one.py foto.jpg --gorsel        # web sitesindeki görsel mod
+
+Sonuç fotoğrafın kendi boyutundadır (uzun kenar en fazla 3000 px); analiz 640 px'te yapılır.
 """
 import argparse
 import sys
@@ -20,10 +23,12 @@ def main() -> None:
     ap.add_argument("-o", "--output", type=Path, help="Çıkış dosyası (.jpg/.png/.tiff). "
                     "Varsayılan: outputs/<ad>_enhanced.png")
     ap.add_argument("--report", action="store_true", help="Isı haritalı rapor görseli de kaydet")
+    ap.add_argument("--gorsel", action="store_true", help="Görsel mod (sis giderme, kırmızı freni)")
     args = ap.parse_args()
 
     out = args.output or ROOT / "outputs" / f"{args.input.stem}_enhanced.png"
-    original, res = enhance_file(args.input, Params())
+    p = Params.visual() if args.gorsel else Params()
+    original, res = enhance_file(args.input, p, full_res=True)
     save_image(res.output, out)
     print(f"Kaydedildi: {out}")
 

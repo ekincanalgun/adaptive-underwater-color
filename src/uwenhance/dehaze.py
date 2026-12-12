@@ -33,9 +33,11 @@ def remove_veil(img: np.ndarray, lo: float = 1.0, hi: float = 99.5, strength: fl
       4. Sonucu orijinalle 'strength' oranında karıştır (1 = tam etki).
     Gri bir piksel gri kalır: perde üç kanalda eşit olduğu için renk dengesi değişmez.
     """
-    black = np.percentile(img.reshape(-1, 3), lo, axis=0)
+    step = max(1, int(np.ceil(max(img.shape[:2]) / 640)))      # büyük fotoğrafta yüzdelikler
+    sample = img[::step, ::step]                                # seyrek örnekten hesaplanır (hız)
+    black = np.percentile(sample.reshape(-1, 3), lo, axis=0)
     veil = float(black.min())
-    white = float(np.percentile((img - veil).max(axis=-1), hi))
+    white = float(np.percentile((sample - veil).max(axis=-1), hi))
     white = max(white, 1e-3)
 
     lum = (img @ LUMA)[..., None]

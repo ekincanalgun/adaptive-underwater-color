@@ -1,4 +1,4 @@
-"""Görselleştirme: önce/sonra ve bölgesel bozulma/ağırlık ısı haritaları (Matplotlib)."""
+"""Görselleştirme: önce/sonra ve bölgesel ısı haritaları (bozulma, ağırlık, kazanç, ρ, CLAHE a) (Matplotlib)."""
 import matplotlib
 
 matplotlib.use("Agg")
@@ -10,7 +10,7 @@ from .pipeline import EnhanceResult  # noqa: E402
 
 def _grid_overlay(ax, img: np.ndarray, values: np.ndarray, title: str, vmin=0.0, vmax=1.0, cmap="magma"):
     h, w = img.shape[:2]
-    ax.imshow(img)
+    ax.imshow(np.clip(img, 0, 1))
     ax.imshow(values, cmap=cmap, vmin=vmin, vmax=vmax, alpha=0.55,
               extent=(0, w, h, 0), interpolation="nearest")
     rows, cols = values.shape
@@ -23,14 +23,27 @@ def _grid_overlay(ax, img: np.ndarray, values: np.ndarray, title: str, vmin=0.0,
 
 
 def report_figure(original: np.ndarray, res: EnhanceResult, path=None):
-    """Orijinal | sonuç | bozulma skoru s | ağırlık w | kırmızı kazancı."""
-    fig, axes = plt.subplots(1, 5, figsize=(20, 4))
-    axes[0].imshow(original); axes[0].set_title("Orijinal", fontsize=9); axes[0].axis("off")
-    axes[1].imshow(res.output); axes[1].set_title("Sonuç", fontsize=9); axes[1].axis("off")
-    _grid_overlay(axes[2], original, res.correction.score, "Bozulma skoru s")
-    _grid_overlay(axes[3], original, res.correction.weight, "Ağırlık w")
-    _grid_overlay(axes[4], original, res.correction.gains[..., 0], "Kırmızı kazancı",
-                  vmin=1.0, vmax=2.5, cmap="Reds")
+    """Rapor görseli (2 satır):
+    üst: orijinal | sonuç | bozulma skoru s | ağırlık w
+    alt: kırmızı kazancı | doğal renk koruma ρ | CLAHE miktarı a | kırmızı üst sınırı
+    """
+    fig, axes = plt.subplots(2, 4, figsize=(20, 8))
+    ax = axes.ravel()
+    ax[0].imshow(np.clip(original, 0, 1)); ax[0].set_title("Orijinal", fontsize=9); ax[0].axis("off")
+    ax[1].imshow(np.clip(res.output, 0, 1)); ax[1].set_title("Sonuç", fontsize=9); ax[1].axis("off")
+    c = res.correction
+    _grid_overlay(ax[2], original, c.score, "Bozulma skoru s")
+    _grid_overlay(ax[3], original, c.weight, "Ağırlık w")
+    _grid_overlay(ax[4], original, c.gains[..., 0], "Kırmızı kazancı", vmin=1.0, vmax=2.5, cmap="Reds")
+    panels = [(ax[5], c.protect, "Doğal renk koruma ρ", 0.0, 1.0, "viridis"),
+              (ax[6], res.clahe_amount, "CLAHE miktarı a", 0.0, 1.0, "Blues"),
+              (ax[7], c.red_cap, "Kırmızı üst sınırı (dinamik)", 1.0, 2.5, "Oranges")]
+    for axis, values, title, vmin, vmax, cmap in panels:
+        if values is None or np.ndim(values) != 2:
+            axis.set_title(title + "\n(kapalı)", fontsize=9)
+            axis.axis("off")
+        else:
+            _grid_overlay(axis, original, values, title, vmin=vmin, vmax=vmax, cmap=cmap)
     fig.tight_layout()
     if path:
         fig.savefig(path, dpi=110)
