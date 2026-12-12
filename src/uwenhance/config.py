@@ -15,7 +15,7 @@ class Params:
     # 4. Düzeltme kuralı
     t0: float = 0.10                   # bu skorun altında bölgeye dokunulmaz (w = 0)
     t1: float = 0.50                   # bu skorun üstünde tam düzeltme (w = 1)
-    red_gain_range: tuple[float, float] = (1.0, 2.5)
+    red_gain_range: tuple[float, float] = (1.0, 1.8)   # DEĞİŞTİ (eski: 1.0, 2.5)
     gb_gain_range: tuple[float, float] = (0.7, 1.2)
     target_luminance: float = 0.45
     gamma_range: tuple[float, float] = (0.6, 1.4)
@@ -26,10 +26,10 @@ class Params:
     smooth_kernel: int = 3             # komşu ortalaması penceresi (bölge cinsinden, tek sayı)
 
     # 7. Destekleyici iyileştirme
-    clahe_clip: float = 2.0
+    clahe_clip: float = 1.0            # DEĞİŞTİ (eski: 2.0)
     clahe_tile: int = 8
     denoise: bool = False
-    sharpen_amount: float = 0.5
+    sharpen_amount: float = 0.2        # DEĞİŞTİ (eski: 0.5)
     sharpen_sigma: float = 1.0
 
     # Ablasyon anahtarları (deneylerde kapatılıp açılır)

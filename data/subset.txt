@@ -1,0 +1,47 @@
+# UIEB alt kümesi: 40 fotoğraf
+# A = bozulma bölgeden bölgeye değişiyor, B = her yer aynı renk, C = zaten iyi
+# "tune:" ile başlayanlar yalnızca ayar denemek için
+
+tune:2_img_.png      # A
+tune:39_img_.png     # A
+tune:8_img_.png      # B
+tune:18_img_.png     # B
+tune:16_img_.png     # C
+tune:17_img_.png     # C
+
+11_img_.png          # A
+14_img_.png          # A
+15_img_.png          # A
+28_img_.png          # A
+32_img_.png          # A
+42_img_.png          # A
+43_img_.png          # A
+59_img_.png          # A
+64_img_.png          # A
+65_img_.png          # A
+67_img_.png          # A
+94_img_.png          # A
+121_img_.png         # A
+155_img_.png         # A
+182_img_.png         # A
+193_img_.png         # A
+240_img_.png         # A
+246_img_.png         # A
+279_img_.png         # A
+287_img_.png         # A
+
+6_img_.png           # B
+7_img_.png           # B
+9_img_.png           # B
+10_img_.png          # B
+45_img_.png          # B
+57_img_.png          # B
+129_img_.png         # B
+139_img_.png         # B
+204_img_.png         # B
+345_img_.png         # B
+
+4_img_.png           # C
+125_img_.png         # C
+234_img_.png         # C
+378_img_.png         # C
