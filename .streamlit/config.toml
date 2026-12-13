@@ -1,6 +1,6 @@
 [server]
 # En büyük yükleme boyutu (MB). Büyük fotoğraflar en fazla 3000 piksele küçültülerek işlenir.
-maxUploadSize = 50
+maxUploadSize = 200
 
 [theme]
 base = "light"

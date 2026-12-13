@@ -6,13 +6,12 @@ Yerelde çalıştırma (repo klasöründe, sanal ortam açıkken):
 Sayfanın bölümleri:
     - Başlık alanı (deniz renginde bant) ve yan panel (ayarlar + kısa açıklama)
     - Yükleme alanı: birden fazla fotoğraf yüklenebilir; hiç fotoğraf yoksa örnek fotoğraflar denenebilir
-    - Sonuç: puan kartları + sekmeler (kaydırmalı önce/sonra, yan yana, klasik yöntemle kıyas,
+    - Sonuç: puan kartları + sekmeler (önce/sonra yan yana, klasik yöntemle kıyas,
       bölge haritası, renk dağılımı, nasıl çalışır)
     - İndirme: seçilen fotoğraf tam boyutta; birden fazla fotoğraf varsa hepsi tek ZIP içinde
 
 Yüklenen fotoğraflar diske kaydedilmez; yalnızca bellekte işlenir ve sayfa kapanınca kaybolur.
 """
-import base64
 import io
 import sys
 import time
@@ -57,7 +56,6 @@ FORMATS = {"PNG (kayıpsız)": "png", "JPEG (küçük dosya)": "jpeg", "TIFF (ka
 MIME = {"png": "image/png", "jpeg": "image/jpeg", "tiff": "image/tiff"}
 EXT = {"png": "png", "jpeg": "jpg", "tiff": "tiff"}
 PREVIEW_SIDE = 1280   # ekranda gösterilen boyut (indirilen dosya tam boyuttadır)
-SLIDER_HEIGHT = 560   # kaydırmalı karşılaştırmanın en büyük yüksekliği (piksel)
 ZIP_LIMIT = 12        # "hepsini indir" en fazla bu kadar fotoğrafı işler
 EXAMPLE_DIR = Path(__file__).resolve().parent / "ornekler"
 EXAMPLES = {           # dosya adı → ekranda görünen ad
@@ -102,6 +100,12 @@ CSS = """
 div[data-testid="stMetric"] {
     background: #ffffff; border: 1px solid #d5e6ef; border-radius: 14px; padding: 12px 16px;
 }
+.pair-tag {
+    display: inline-block; background: #0b2537; color: #ffffff; border-radius: 999px;
+    padding: 3px 14px; margin-bottom: 6px; font-size: 0.9rem; font-weight: 600;
+}
+.pair-tag.after {background: #0077b6;}
+div[data-testid="stImage"] img {border-radius: 12px; box-shadow: 0 4px 14px rgba(2,62,138,0.14);}
 .footer {color: #6b8796; font-size: 0.85rem; text-align: center; margin-top: 8px;}
 </style>
 """
@@ -229,71 +233,19 @@ def mode_text(beta: float) -> str:
 # ---------------------------------------------------------------------------
 # Görsel parçalar
 # ---------------------------------------------------------------------------
-def to_data_url(img: np.ndarray, quality: int = 90) -> str:
-    """Görüntüyü sayfaya gömülebilecek JPEG metnine (base64) çevirir."""
-    raw = encode_image(img, "jpeg", quality)
-    return "data:image/jpeg;base64," + base64.b64encode(raw).decode("ascii")
+def side_by_side(left: np.ndarray, right: np.ndarray,
+                 left_label: str = "Önce", right_label: str = "Sonra") -> None:
+    """İki fotoğrafı tam hâlleriyle (kırpmadan, aynı boyutta) yan yana gösterir.
 
-
-def compare_slider(before: np.ndarray, after: np.ndarray) -> None:
-    """Önce/sonra fotoğraflarını üst üste koyar; ortadaki çizgi sürüklenerek karşılaştırılır.
-
-    Benzetme: iki fotoğraf üst üste duran iki kâğıt gibi. Üstteki kâğıdın (Önce) ne kadarını
-    göstereceğimizi çizgi belirler; çizginin solu eski hâl, sağı yeni hâl.
+    Her fotoğrafın üzerine gelince sağ üstte çıkan düğmeyle tam ekranda da açılabilir.
     """
-    h, w = before.shape[:2]
-    max_h = SLIDER_HEIGHT - 20
-    html = f"""
-    <style>
-      body {{margin: 0; font-family: sans-serif;}}
-      .wrap {{position: relative; margin: 4px auto; aspect-ratio: {w} / {h};
-              width: min(100%, {max_h * w / h:.0f}px); border-radius: 14px; overflow: hidden;
-              box-shadow: 0 6px 18px rgba(2,62,138,0.18); user-select: none; touch-action: none;
-              cursor: ew-resize;}}
-      .wrap img {{position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
-                  pointer-events: none;}}
-      #before {{clip-path: inset(0 50% 0 0);}}
-      .line {{position: absolute; top: 0; bottom: 0; left: 50%; width: 3px; margin-left: -1.5px;
-               background: #ffffff; box-shadow: 0 0 6px rgba(0,0,0,0.45); pointer-events: none;}}
-      .knob {{position: absolute; top: 50%; left: 50%; width: 42px; height: 42px; margin: -21px 0 0 -21px;
-               border-radius: 50%; background: #ffffff; color: #0077b6; font-weight: 700; font-size: 18px;
-               display: flex; align-items: center; justify-content: center; pointer-events: none;
-               box-shadow: 0 2px 8px rgba(0,0,0,0.35);}}
-      .tag {{position: absolute; top: 12px; padding: 4px 12px; border-radius: 999px; font-size: 13px;
-              color: #fff; background: rgba(0,0,0,0.55); pointer-events: none;}}
-      .tag.l {{left: 12px;}}
-      .tag.r {{right: 12px; background: rgba(0,119,182,0.85);}}
-    </style>
-    <div class="wrap" id="wrap">
-      <img id="after" src="{to_data_url(after)}" alt="Sonra">
-      <img id="before" src="{to_data_url(before)}" alt="Önce">
-      <div class="line" id="line"></div>
-      <div class="knob" id="knob">⇆</div>
-      <span class="tag l">Önce</span><span class="tag r">Sonra</span>
-    </div>
-    <script>
-      const wrap = document.getElementById('wrap');
-      const set = (x) => {{
-        const r = wrap.getBoundingClientRect();
-        const p = Math.min(100, Math.max(0, (x - r.left) / r.width * 100));
-        document.getElementById('before').style.clipPath = `inset(0 ${{100 - p}}% 0 0)`;
-        document.getElementById('line').style.left = p + '%';
-        document.getElementById('knob').style.left = p + '%';
-      }};
-      let down = false;
-      wrap.addEventListener('pointerdown', e => {{ down = true; wrap.setPointerCapture(e.pointerId); set(e.clientX); }});
-      wrap.addEventListener('pointermove', e => {{ if (down) set(e.clientX); }});
-      wrap.addEventListener('pointerup', () => {{ down = false; }});
-      wrap.addEventListener('pointercancel', () => {{ down = false; }});
-    </script>
-    """
-    # Yeni Streamlit'te st.iframe var (components.html kaldırılıyor); eski sürümde eski yol kullanılır.
-    # İçerik bizim ürettiğimiz sayfa (yalnızca fotoğrafların kendisi kullanıcıdan gelir), güvenli.
-    if hasattr(st, "iframe"):
-        st.iframe(html.strip(), height=SLIDER_HEIGHT)
-    else:
-        import streamlit.components.v1 as components
-        components.html(html, height=SLIDER_HEIGHT)
+    c1, c2 = st.columns(2, gap="small")
+    with c1:
+        st.markdown(f'<div class="pair-tag">{left_label}</div>', unsafe_allow_html=True)
+        st.image(left, clamp=True, width="stretch")
+    with c2:
+        st.markdown(f'<div class="pair-tag after">{right_label}</div>', unsafe_allow_html=True)
+        st.image(right, clamp=True, width="stretch")
 
 
 def histogram_chart(df: pd.DataFrame, title: str, y_max: float) -> alt.Chart:
@@ -442,7 +394,7 @@ with st.expander("🌅 Su yüzeyi (yarı su üstü, yarı su altı fotoğraflar 
         st.slider("Su yüzeyi fotoğrafın üstünden yüzde kaç aşağıda?", 5, 90, 40, step=1, key=f"line_{name}",
                   help="Çizginin üstü olduğu gibi kalır, altı düzeltilir. Geçiş birkaç piksel boyunca "
                        "yumuşaktır, ek yeri görünmez.")
-        st.caption("İpucu: kaydırmalı karşılaştırmada çizginin yerini kontrol edin; dalgalı yüzeyde "
+        st.caption("İpucu: \"Önce / Sonra\" sekmesinde çizginin yerini kontrol edin; dalgalı yüzeyde "
                    "çizgiyi dalgaların biraz altına koyun.")
 waterline = waterline_of(name)
 
@@ -484,26 +436,20 @@ st.caption(f"Boyut {r['size']} piksel · düzeltme {r['seconds']:.1f} saniye sü
            f"yeni kırpılma %{r['new_clip']:.1f} (işlem sonrasında en az bir renk kanalı 0 veya 255 sınırına "
            f"ulaşan ve başlangıçta bu sınırda olmayan piksellerin oranı)")
 
-tabs = st.tabs(["🔍 Kaydırarak karşılaştır", "🖼️ Yan yana", "⚖️ Klasik yöntemle",
+tabs = st.tabs(["🖼️ Önce / Sonra", "⚖️ Klasik yöntemle",
                 "🗺️ Bölge haritası", "📊 Renk dağılımı", "❓ Nasıl çalışır?"])
 
 with tabs[0]:
-    st.caption("Fotoğrafın üzerine tıklayıp sağa sola sürükleyin: çizginin solu eski hâli, sağı yeni hâli.")
-    compare_slider(r["original"], r["output"])
+    st.caption("Solda fotoğrafın eski hâli, sağda düzeltilmiş hâli. Büyütmek için fotoğrafın üzerine "
+               "gelip sağ üstteki tam ekran düğmesine basın.")
+    side_by_side(r["original"], r["output"])
 
 with tabs[1]:
-    c1, c2 = st.columns(2)
-    c1.image(r["original"], caption="Önce", clamp=True)
-    c2.image(r["output"], caption="Sonra", clamp=True)
-
-with tabs[2]:
     st.write("Soldaki, bütün fotoğrafa **tek bir ayar** uygulayan klasik yöntem (gri dünya + CLAHE). "
              "Sağdaki bizim yöntem. Fark en çok, fotoğrafın bir kısmı iyi bir kısmı bozuk olduğunda görünür.")
-    c1, c2 = st.columns(2)
-    c1.image(r["global"], caption="Klasik: tek ayar", clamp=True)
-    c2.image(r["output"], caption="Bizim yöntem: bölge bölge", clamp=True)
+    side_by_side(r["global"], r["output"], "Klasik: tek ayar", "Bizim yöntem: bölge bölge")
 
-with tabs[3]:
+with tabs[2]:
     st.write(
         "Her karenin içindeki sayı o bölgenin değeridir. **Bozulma skoru** yüksekse bölge çok bozuktur; "
         "**ağırlık** 0 ise bölgeye dokunulmamıştır; **kırmızı kazancı** kırmızının kaç katına çıkarıldığını gösterir. "
@@ -518,7 +464,7 @@ with tabs[3]:
     sub = replace(r["result"], output=r["result"].output[top_px:])
     st.pyplot(report_figure(r["original"][top_px:], sub))
 
-with tabs[4]:
+with tabs[3]:
     st.write(
         "Bu grafikler her renk kanalındaki piksellerin ne kadar parlak olduğunu gösterir. "
         "Su altında **kırmızı çizgi sola (karanlığa) yığılır**, çünkü kırmızı ışık suda emilir. "
@@ -534,7 +480,7 @@ with tabs[4]:
                  .pivot_table(index="parlaklik", columns=["durum", "kanal"], values="oran").round(2))
         st.dataframe(table, width="stretch")
 
-with tabs[5]:
+with tabs[4]:
     step_cards(HOW_STEPS)
     st.write("")
     st.info("**Benzetme:** Klasik yöntem bütün odayı aynı boyayla boyayan bir boyacı gibidir. "
