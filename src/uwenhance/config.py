@@ -1,5 +1,12 @@
-"""Tüm ayarlanabilir parametreler tek yerde."""
-from dataclasses import dataclass, replace
+"""Tüm ayarlanabilir parametreler tek yerde.
+
+Deney betiği seçtiği ayarları results/secilen_ayarlar.json dosyasına yazar (save_params).
+Web sitesi ve tek fotoğraf betiği bu dosya varsa onu okur (load_params); böylece deneyde
+ölçülen yöntem ile kullanıcıya gösterilen yöntem aynı ayarlarla çalışır.
+"""
+import json
+from dataclasses import asdict, dataclass, fields, replace
+from pathlib import Path
 
 
 @dataclass(frozen=True)
@@ -58,6 +65,26 @@ class Params:
     haze_h1: float = 0.50              # bunun üstünde: "yoğun puslu" (en büyük şiddet)
     range_r0: float = 0.03             # parlaklık aralığı bunun altında: sis giderme hiç yok
     range_r1: float = 0.10             # bunun üstünde: aralık güvenilir
+    haze_source: str = "gb"            # perde tahmini: "gb" (yeşil-mavi, kırmızıdan bağımsız) / "rgb" (eski)
+    haze_contrast_lo: float = 0.06     # yerel kontrast (bölge std ortancası) bunun altında: pus tahmini aynen
+    haze_contrast_hi: float = 0.12     # bunun üstünde: dokular net, pus tahmini haze_contrast_cut oranında azalır
+    haze_contrast_cut: float = 0.5
+    # Sis şiddeti fotoğrafın genel düzeltme ihtiyacına da bağlanır (iyi bölge maskesinin ortalaması):
+    #   şiddet = şiddet · [(1 - dehaze_need_link) + dehaze_need_link · ort(maske)]
+    # Fotoğrafın çoğu zaten iyiyse sis giderme hafifler; yine de tüm fotoğrafa tek şiddet uygulanır.
+    dehaze_need_link: float = 0.7      # 0 = bağlantı yok
+    # 6d. Kaybolmuş kanal koruması (her modda açık; UIEB'de hiç tetiklenmez, deney sonuçları aynı kalır)
+    #   kayıp payı = 1 - smoothstep(lost_c0, lost_c1, en küçük(ortanca G, ortanca B))
+    #   renk payı  = 1 - (1 - lost_color_keep) · kayıp payı ;  sonuç = L + renk payı · (renk - L)
+    use_lost_guard: bool = True
+    # Açık su koruması (görsel modda açık): düz su bölgelerinde sıkıştırma (JPEG) kareleri CLAHE ile
+    # büyüyordu. CLAHE miktarı × (1 - clahe_water_cut · su); ayrıca su bölgesinde kenar koruyucu
+    # yumuşatma (bilateral, cv2 destek olarak), payı = denoise_water · su. 0 = kapalı.
+    clahe_water_cut: float = 0.0
+    denoise_water: float = 0.0
+    lost_c0: float = 0.02
+    lost_c1: float = 0.06
+    lost_color_keep: float = 0.35
 
     # 7. Destekleyici iyileştirme
     clahe_clip: float = 1.0
@@ -114,13 +141,14 @@ class Params:
     force_global: bool = False         # True → β = 0'a zorlanır (karşılaştırma: "global_adaptif")
 
     def to_visual(self) -> "Params":
-        """Bu ayarların 'görsel mod' hâli: kırmızı freni + su haritası, sis giderme, hafif kontrast.
+        """Bu ayarların 'görsel mod' hâli: kırmızı freni + su haritası, sis giderme, hafif kontrast,
+        açık su koruması (düz suda daha az CLAHE + yumuşatma).
 
         Deneyde seçilen ayarların üstüne yalnızca görsel mod anahtarları eklenir; böylece web
         sitesinde gösterilen yöntem ile deneyde ölçülen "gorsel_mod" sütunu aynı yöntemdir.
         """
         return self.with_(use_dehaze=True, use_red_guard=True, dehaze_strength=0.8, dehaze_hi=99.8,
-                          clahe_clip=1.5, sharpen_amount=0.25)
+                          clahe_clip=1.5, sharpen_amount=0.25, clahe_water_cut=0.7, denoise_water=0.5)
 
     @classmethod
     def visual(cls) -> "Params":
@@ -130,3 +158,23 @@ class Params:
     def with_(self, **changes) -> "Params":
         """Bazı alanları değiştirilmiş yeni bir kopya döndürür."""
         return replace(self, **changes)
+
+
+def save_params(p: Params, path: str | Path) -> Path:
+    """Ayarları okunur bir JSON dosyasına yazar."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(asdict(p), indent=4, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+def load_params(path: str | Path) -> Params:
+    """JSON dosyasından ayarları okur.
+
+    JSON'da demet (tuple) olmadığı için listeler demete geri çevrilir. Dosyada artık var olmayan
+    bir ayar adı geçerse atlanır; dosyada olmayan ayarlar varsayılan değerinde kalır.
+    """
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    known = {f.name for f in fields(Params)}
+    clean = {k: tuple(v) if isinstance(v, list) else v for k, v in data.items() if k in known}
+    return Params(**clean)

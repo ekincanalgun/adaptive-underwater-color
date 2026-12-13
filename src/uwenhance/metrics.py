@@ -12,8 +12,13 @@ Gereksinim analizindeki ek ölçütler (referanssız):
 - Kırpılma oranı: en az bir kanalı tam 0 ya da tam 1 olan piksellerin yüzdesi.
 - Yeni kırpılma oranı: orijinalde kırpılmamışken sonuçta kırpılan piksellerin yüzdesi
   (fotoğrafta zaten var olan siyah/beyaz yerler yöntemin hatası sayılmaz).
-- İyi bölge değişimi (iyi_mae): orijinalde bozulma skoru düşük (s < 0,10) bölgelerde
-  ortalama mutlak piksel değişimi (0-255). "İyi yerlere dokunmuyoruz" iddiasının doğrudan ölçüsü.
+- İyi bölge değişimi, iki tanımla (0-255, ortalama mutlak piksel değişimi):
+    renk_iyi_mae : orijinalde rengi iyi (bozulma skoru s < 0,10) bölgeler
+    tam_iyi_mae  : rengi iyi VE parlaklığı makul (|L - 0,45| < 0,15) VE düz olmayan (std L > 0,05) bölgeler
+  "İyi yerlere dokunmuyoruz" iddiasının doğrudan ölçüsü. İkinci tanım, algoritmanın koruma maskesinin
+  baktığı üç ölçüye (renk, parlaklık, kontrast) karşılık gelir; ama eşikleri algoritmadan bağımsız ve
+  sabittir (ölçüt, ayarlanan yönteme göre değişmesin diye). Bazı fotoğraflarda hiç iyi bölge yoktur;
+  o zaman değer NaN olur ve özet tablosunda kaç fotoğraftan hesaplandığı ayrıca yazılır.
 """
 import numpy as np
 
@@ -194,17 +199,31 @@ def new_clipping_ratio(original: np.ndarray, output: np.ndarray) -> float:
     return float(np.mean(clipped_mask(output) & ~clipped_mask(original)) * 100.0)
 
 
-def good_region_mask(original: np.ndarray, rows: int = 8, cols: int = 8, t0: float = 0.10) -> np.ndarray:
-    """Orijinalde bozulma skoru t0'ın altında olan bölgelerin pikselleri (H, W), True = iyi bölge.
+GOOD_SCORE = 0.10        # renk: bozulma skoru bunun altında
+GOOD_LUM_DIFF = 0.15     # parlaklık: |L - 0,45| bunun altında
+GOOD_MIN_STD = 0.05      # kontrast: bölge parlaklık std'si bunun üstünde (düz/soluk değil)
 
+
+def good_region_mask(original: np.ndarray, rows: int = 8, cols: int = 8, t0: float = GOOD_SCORE,
+                     full: bool = False) -> np.ndarray:
+    """Orijinalde "iyi" bölgelerin pikselleri (H, W), True = iyi bölge.
+
+    full=False: yalnızca renk (s < t0).  full=True: renk + parlaklık + kontrast.
     Her yöntem için AYNI orijinalden belirlenir; böylece yöntemler aynı pikseller üzerinde karşılaştırılır.
     """
     stats = analyze_regions(original, rows, cols, trim_percent=1.0)
     _, _, score = distortion_score(stats.mean_rgb)
+    good = score < t0
+    slices = split_regions(original.shape, rows, cols)
+    if full:
+        lum_img = original @ np.array([0.299, 0.587, 0.114], dtype=np.float32)
+        lum = stats.mean_rgb @ np.array([0.299, 0.587, 0.114])
+        std = np.array([[lum_img[ys, xs].std() for ys, xs in row] for row in slices])
+        good &= (np.abs(lum - 0.45) < GOOD_LUM_DIFF) & (std > GOOD_MIN_STD)
     mask = np.zeros(original.shape[:2], dtype=bool)
-    for i, row in enumerate(split_regions(original.shape, rows, cols)):
+    for i, row in enumerate(slices):
         for j, (ys, xs) in enumerate(row):
-            mask[ys, xs] = score[i, j] < t0
+            mask[ys, xs] = good[i, j]
     return mask
 
 
@@ -232,5 +251,6 @@ def evaluate(output: np.ndarray, reference: np.ndarray | None = None,
         scores["tutarlilik"] = regional_consistency(output)
         scores["kirpilma"] = clipping_ratio(output)
         scores["yeni_kirpilma"] = new_clipping_ratio(original, output)
-        scores["iyi_mae"] = good_region_mae(original, output)
+        scores["renk_iyi_mae"] = good_region_mae(original, output, good_region_mask(original))
+        scores["tam_iyi_mae"] = good_region_mae(original, output, good_region_mask(original, full=True))
     return scores

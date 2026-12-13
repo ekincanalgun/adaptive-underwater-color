@@ -24,19 +24,35 @@ import altair as alt
 import numpy as np
 import pandas as pd
 import streamlit as st
-import streamlit.components.v1 as components
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
-from uwenhance import Params, decode_image, encode_image, enhance  # noqa: E402
+from uwenhance import Params, decode_image, encode_image, enhance, enhance_auto, enhance_split, load_params  # noqa: E402
 from uwenhance.baselines import global_gray_world  # noqa: E402
 from uwenhance.image_io import resize_max_side  # noqa: E402
 from uwenhance.metrics import new_clipping_ratio, uciqe  # noqa: E402
 from uwenhance.viz import report_figure  # noqa: E402
 
-P_VISUAL = Params.visual()   # sis giderme + kırmızı freni + su haritası açık
-P_PLAIN = Params()          # deneylerde ölçülen sade ayarlar
+# Deney betiği (scripts/run_experiments.py) ayarladığı değerleri results/secilen_ayarlar.json'a yazar.
+# Dosya varsa site o ayarları kullanır; yoksa config.py'deki varsayılanlar kullanılır.
+# Böylece raporda ölçülen ayarlarla sitede görülen sonuç aynı olur.
+SETTINGS_FILE = ROOT / "results" / "secilen_ayarlar.json"
+
+
+def load_settings() -> tuple[Params, str, str]:
+    """(sade ayarlar, kaynak açıklaması, önbellek anahtarı)."""
+    if SETTINGS_FILE.exists():
+        try:
+            return (load_params(SETTINGS_FILE), "deneyde seçilen ayarlar (results/secilen_ayarlar.json)",
+                    str(SETTINGS_FILE.stat().st_mtime))
+        except (ValueError, TypeError) as err:   # bozuk dosya: siteyi çökertme, varsayılana dön
+            return Params(), f"varsayılan ayarlar (ayar dosyası okunamadı: {err})", "bozuk"
+    return Params(), "varsayılan ayarlar (config.py; henüz deney çalıştırılmadı)", "varsayilan"
+
+
+P_PLAIN, SETTINGS_SOURCE, SETTINGS_KEY = load_settings()   # deneylerde ölçülen sade ayarlar
+P_VISUAL = P_PLAIN.to_visual()   # aynı ayarlar + sis giderme + kırmızı freni (CLAHE 1,5, keskinlik 0,25)
 FORMATS = {"PNG (kayıpsız)": "png", "JPEG (küçük dosya)": "jpeg", "TIFF (kayıpsız)": "tiff"}
 MIME = {"png": "image/png", "jpeg": "image/jpeg", "tiff": "image/tiff"}
 EXT = {"png": "png", "jpeg": "jpg", "tiff": "tiff"}
@@ -122,16 +138,26 @@ def channel_histograms(img: np.ndarray, bins: int = 64) -> pd.DataFrame:
 
 
 @st.cache_data(show_spinner=False, max_entries=8)
-def process(data: bytes, visual: bool) -> dict:
+def process(data: bytes, visual: bool, waterline: float | str | None = "otomatik",
+            settings_key: str = SETTINGS_KEY) -> dict:
     """Fotoğrafı okur, iyileştirir, karşılaştırma ve puanları hazırlar.
 
     Analiz 640 px'lik kopyada yapılır, düzeltme orijinal boyutta (en fazla output_max_side) uygulanır.
     Ekranda küçültülmüş önizleme gösterilir; indirme butonu tam boyutlu sonucu verir.
+    waterline: "otomatik" = su yüzeyini kendisi arar; None = tamamen su altı;
+               sayı = elle seçilen su yüzeyi (üstten oran).
+    settings_key yalnızca önbellek içindir: ayar dosyası değişince eski sonuçlar kullanılmaz.
     """
     P = P_VISUAL if visual else P_PLAIN
     img = decode_image(data, P.output_max_side)
     t0 = time.perf_counter()
-    res = enhance(img, P)
+    found = None
+    if waterline == "otomatik":
+        res, found = enhance_auto(img, P)
+    elif waterline is None:
+        res = enhance(img, P)
+    else:
+        res = enhance_split(img, P, waterline)
     seconds = time.perf_counter() - t0
     small_in = resize_max_side(img, P.max_side)
     small_out = resize_max_side(res.output, P.max_side)
@@ -149,10 +175,13 @@ def process(data: bytes, visual: bool) -> dict:
         "global": resize_max_side(global_gray_world(small_in, P), PREVIEW_SIDE),
         "beta": res.beta,
         # β ≈ 0 ise bütün fotoğrafa tek ayar uygulanır; "dokunulmayan bölge" anlamını yitirir
-        # Koruma maskesi: işlem ihtiyacı olmadığı için orijinali (büyük ölçüde) korunan bölgeler
+        # İşlem maskesi < 0,5: düzeltmeye az ihtiyaç duyduğu için düşük düzeltme uygulanan bölgeler
         "kept": None if res.keep is None else int((res.keep < 0.5).sum()),
         "dehaze": res.dehaze,
         "haze": res.haze,
+        "lost": res.lost,
+        "top_frac": res.top / img.shape[0],   # bölge haritası yalnızca su altı parçası için
+        "found": found,                       # otomatik bulunan su yüzeyi (üstten oran) ya da None
         "new_clip": new_clipping_ratio(small_in, small_out),
         "regions": int(res.correction.weight.size),
         "uciqe_before": uciqe(small_in),
@@ -165,9 +194,9 @@ def process(data: bytes, visual: bool) -> dict:
 
 
 @st.cache_data(show_spinner=False, max_entries=8)
-def encoded(data: bytes, visual: bool, fmt: str) -> bytes:
+def encoded(data: bytes, visual: bool, fmt: str, waterline: float | str | None = "otomatik") -> bytes:
     """Tam boyutlu sonucu seçilen dosya biçimine çevirir (önbellekli; her tıklamada yeniden yapılmaz)."""
-    full = process(data, visual)["full_output"]
+    full = process(data, visual, waterline)["full_output"]
     return encode_image(full.astype(np.float32) / 255.0, fmt)
 
 
@@ -258,7 +287,13 @@ def compare_slider(before: np.ndarray, after: np.ndarray) -> None:
       wrap.addEventListener('pointercancel', () => {{ down = false; }});
     </script>
     """
-    components.html(html, height=SLIDER_HEIGHT)
+    # Yeni Streamlit'te st.iframe var (components.html kaldırılıyor); eski sürümde eski yol kullanılır.
+    # İçerik bizim ürettiğimiz sayfa (yalnızca fotoğrafların kendisi kullanıcıdan gelir), güvenli.
+    if hasattr(st, "iframe"):
+        st.iframe(html.strip(), height=SLIDER_HEIGHT)
+    else:
+        import streamlit.components.v1 as components
+        components.html(html, height=SLIDER_HEIGHT)
 
 
 def histogram_chart(df: pd.DataFrame, title: str, y_max: float) -> alt.Chart:
@@ -301,7 +336,7 @@ HOW_STEPS = [
     ("Gerektiği kadar düzelt", "Bozuk karelerde kırmızı geri getirilir, iyi karelere dokunulmaz. "
                                "Kare sınırları yumuşatılır ki ek yeri görünmesin."),
     ("Son rötuş", "Soluk yerlere bölgeye göre kontrast eklenir, sis perdesi pusa göre kaldırılır. "
-                  "Zaten iyi olan bölgelerin orijinal hâli korunur."),
+                  "Az düzeltme isteyen bölgelere düşük düzeltme uygulanır."),
 ]
 
 
@@ -319,6 +354,7 @@ with st.sidebar:
                             "Kapalıyken deneylerde ölçtüğümüz sade ayarlar kullanılır.")
     st.caption("Görsel mod göze en güzel sonucu verir. Sade mod, rapordaki PSNR/SSIM "
                "sonuçlarını üreten ayarlardır.")
+    st.caption(f"Kullanılan ayarlar: **{SETTINGS_SOURCE}**")
     fmt_label = st.radio("İndirme biçimi", list(FORMATS), index=0)
     fmt = FORMATS[fmt_label]
     st.divider()
@@ -384,24 +420,58 @@ else:
     st.session_state["onceki_dosyalar"] = ids
 name, data = items[pick]
 
+SURFACE_MODES = ["🤖 Otomatik bul", "🌊 Tamamen su altı", "✋ Elle seç"]
+
+
+def waterline_of(photo_name: str) -> float | str | None:
+    """Bu fotoğraf için su yüzeyi ayarı: "otomatik", None (tamamen su altı) ya da elle seçilen oran."""
+    mode = st.session_state.get(f"yuzey_{photo_name}", SURFACE_MODES[0])
+    if mode == SURFACE_MODES[1]:
+        return None
+    if mode == SURFACE_MODES[2]:
+        return st.session_state.get(f"line_{photo_name}", 40) / 100.0
+    return "otomatik"
+
+
+with st.expander("🌅 Su yüzeyi (yarı su üstü, yarı su altı fotoğraflar için)",
+                 expanded=st.session_state.get(f"yuzey_{name}", SURFACE_MODES[0]) != SURFACE_MODES[0]):
+    st.radio("Su yüzeyi", SURFACE_MODES, key=f"yuzey_{name}", horizontal=True, label_visibility="collapsed",
+             help="Otomatik: fotoğrafta soldan sağa uzanan bir su yüzeyi çizgisi varsa kendisi bulur; "
+                  "çizginin üstü (gökyüzü, dağ) olduğu gibi kalır, yalnızca altı düzeltilir.")
+    if st.session_state.get(f"yuzey_{name}") == SURFACE_MODES[2]:
+        st.slider("Su yüzeyi fotoğrafın üstünden yüzde kaç aşağıda?", 5, 90, 40, step=1, key=f"line_{name}",
+                  help="Çizginin üstü olduğu gibi kalır, altı düzeltilir. Geçiş birkaç piksel boyunca "
+                       "yumuşaktır, ek yeri görünmez.")
+        st.caption("İpucu: kaydırmalı karşılaştırmada çizginin yerini kontrol edin; dalgalı yüzeyde "
+                   "çizgiyi dalgaların biraz altına koyun.")
+waterline = waterline_of(name)
+
 try:
     with st.spinner("Fotoğraf inceleniyor ve düzeltiliyor..."):
-        r = process(data, visual)
+        r = process(data, visual, waterline)
 except ValueError:
     st.error(f"'{name}' okunamadı. Lütfen geçerli bir JPG, PNG veya TIFF fotoğrafı yükleyin.")
     st.stop()
 
 st.markdown(f"### 📷 {name}")
+if r["found"] is not None:
+    st.info(f"🌅 Su yüzeyi bulundu (fotoğrafın üstünden yaklaşık %{r['found'] * 100:.0f} aşağıda). "
+            "Çizginin üstü olduğu gibi bırakıldı, yalnızca su altı düzeltildi. Yanlışsa yukarıdaki "
+            "\"Su yüzeyi\" bölümünden \"Tamamen su altı\" ya da \"Elle seç\" deneyin.")
 st.markdown(f'<div class="mode-badge">✅ {mode_text(r["beta"])}</div>', unsafe_allow_html=True)
+if r.get("lost", 0) > 0.5:
+    st.info("Bu fotoğrafta mavi (ya da yeşil) renk neredeyse hiç kaydedilmemiş; göl ya da yosunlu yeşil "
+            "suda böyle olur. Kaybolan rengi geri getirmek mümkün olmadığı için uydurma bir renk yerine "
+            "renkler kısılarak doğala yakın, soluk bir sonuç verildi.")
 
 m1, m2, m3, m4 = st.columns(4)
 m1.metric("Renk canlılığı (UCIQE)", f"{r['uciqe_after']:.3f}",
           f"{r['uciqe_after'] - r['uciqe_before']:+.3f}",
           help="Referans gerektirmeyen su altı kalite puanı; büyük = daha canlı ve kontrastlı. "
                "Küçük ok, fotoğrafın önceki hâline göre farkı gösterir.")
-m2.metric("Korunan bölge", "-" if r["kept"] is None else f"{r['kept']} / {r['regions']}",
-          help="Rengi, parlaklığı ve kontrastı zaten iyi olduğu için orijinal hâli korunan bölge sayısı. "
-               "Bu bölgelerde renk düzeltmesi, CLAHE ve keskinleştirme uygulanmaz.")
+m2.metric("Düşük düzeltmeli bölge", "-" if r["kept"] is None else f"{r['kept']} / {r['regions']}",
+          help="Renk, parlaklık ve kontrast açısından daha az düzeltmeye ihtiyaç duyduğu belirlenen "
+               "bölgelerin sayısı. Bu bölgelerde renk düzeltmesi, CLAHE ve keskinleştirme hafif uygulanır.")
 m3.metric("Bölgesellik (β)", f"{r['beta']:.2f}",
           help="0 = tüm fotoğrafa tek ayar, 1 = her bölge ayrı ayrı düzeltildi.")
 if r["dehaze"] is None:
@@ -411,7 +481,8 @@ else:
               help=f"Sis giderme şiddeti fotoğrafın ne kadar puslu olduğuna göre seçildi "
                    f"(ölçülen pus oranı {r['haze']:.2f}). Net fotoğrafa az, puslu fotoğrafa çok uygulanır.")
 st.caption(f"Boyut {r['size']} piksel · düzeltme {r['seconds']:.1f} saniye sürdü · "
-           f"yeni kırpılan piksel %{r['new_clip']:.1f} (tam siyah ya da tam beyaza dönen, önceden öyle olmayan pikseller)")
+           f"yeni kırpılma %{r['new_clip']:.1f} (işlem sonrasında en az bir renk kanalı 0 veya 255 sınırına "
+           f"ulaşan ve başlangıçta bu sınırda olmayan piksellerin oranı)")
 
 tabs = st.tabs(["🔍 Kaydırarak karşılaştır", "🖼️ Yan yana", "⚖️ Klasik yöntemle",
                 "🗺️ Bölge haritası", "📊 Renk dağılımı", "❓ Nasıl çalışır?"])
@@ -438,10 +509,14 @@ with tabs[3]:
         "**ağırlık** 0 ise bölgeye dokunulmamıştır; **kırmızı kazancı** kırmızının kaç katına çıkarıldığını gösterir. "
         "**Doğal renk koruma ρ** 1'e yakınsa bölge çevresinden farklı renkte bir nesne (mercan, balık) sayılmıştır; "
         "**CLAHE miktarı a** bölgeye ne kadar kontrast eklendiğini, **kırmızı üst sınırı** da bölgenin "
-        "parlaklığına göre kırmızının en fazla kaç katına çıkabileceğini gösterir. **İşlem maskesi** 0 olan "
-        "bölgelerde orijinal korunmuştur; **keskinleştirme** açık suda ve gürültülü yerlerde azdır."
+        "parlaklığına göre kırmızının en fazla kaç katına çıkabileceğini gösterir. **İşlem maskesi** 0'a yakın olan "
+        "bölgelere düşük düzeltme uygulanmıştır; **keskinleştirme** açık suda ve gürültülü yerlerde azdır."
     )
-    st.pyplot(report_figure(r["original"], r["result"]))
+    if r["top_frac"] > 0:
+        st.caption("Yarı su üstü fotoğraf: harita yalnızca su yüzeyinin altındaki parçayı gösterir.")
+    top_px = int(round(r["top_frac"] * r["original"].shape[0]))
+    sub = replace(r["result"], output=r["result"].output[top_px:])
+    st.pyplot(report_figure(r["original"][top_px:], sub))
 
 with tabs[4]:
     st.write(
@@ -470,21 +545,22 @@ st.divider()
 d1, d2 = st.columns(2)
 out_name = Path(name).stem + "_duzeltilmis." + EXT[fmt]
 d1.download_button(f"⬇️ Bu fotoğrafı indir ({r['size']} piksel, {fmt_label.split()[0]})",
-                   data=encoded(data, visual, fmt), file_name=out_name, mime=MIME[fmt],
+                   data=encoded(data, visual, fmt, waterline), file_name=out_name, mime=MIME[fmt],
                    type="primary", width="stretch")
 
 if len(items) > 1:
     # ZIP, hangi fotoğraflar ve ayarlarla hazırlandığını bir "anahtar" ile hatırlar;
     # fotoğraflar ya da ayarlar değişirse eski paket gösterilmez.
     todo = items[:ZIP_LIMIT]
-    zip_key = (tuple(names[:ZIP_LIMIT]), tuple(len(b) for _, b in todo), visual, fmt)
+    zip_key = (tuple(names[:ZIP_LIMIT]), tuple(len(b) for _, b in todo), visual, fmt,
+               tuple(waterline_of(n) for n, _ in todo))
     if d2.button(f"📦 {len(todo)} fotoğrafın hepsini tek pakette hazırla (ZIP)", width="stretch"):
         buf = io.BytesIO()
         bar = st.progress(0.0, text="Fotoğraflar düzeltiliyor...")
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:
             for k, (n, b) in enumerate(todo, start=1):
                 try:
-                    zf.writestr(f"{k:02d}_{Path(n).stem}_duzeltilmis.{EXT[fmt]}", encoded(b, visual, fmt))
+                    zf.writestr(f"{k:02d}_{Path(n).stem}_duzeltilmis.{EXT[fmt]}", encoded(b, visual, fmt, waterline_of(n)))
                 except ValueError:
                     st.warning(f"'{n}' okunamadı, atlandı.")
                 bar.progress(k / len(todo), text=f"{k} / {len(todo)} fotoğraf hazır")

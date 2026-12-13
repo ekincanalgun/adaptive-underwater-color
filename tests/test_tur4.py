@@ -177,7 +177,7 @@ def test_iyi_bolge_ve_tutarlilik_olculeri():
     assert good_region_mae(iyi, np.clip(iyi + 4 / 255, 0, 1)) == pytest.approx(4.0, abs=0.3)
     assert regional_consistency(np.full((64, 64, 3), [0.2, 0.4, 0.6], np.float32)) == pytest.approx(0.0, abs=1e-6)
     keys = set(evaluate(iyi, iyi, iyi))
-    assert {"psnr", "ssim", "uciqe", "tutarlilik", "kirpilma", "yeni_kirpilma", "iyi_mae"} <= keys
+    assert {"psnr", "ssim", "uciqe", "tutarlilik", "kirpilma", "yeni_kirpilma", "renk_iyi_mae", "tam_iyi_mae"} <= keys
 
 
 # ---------- 8. Deney betiği ----------

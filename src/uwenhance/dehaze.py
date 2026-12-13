@@ -4,6 +4,8 @@
 6b. limit_red_overshoot : düzeltmenin eklediği kırmızının taşmasını (pembeleşme) frenler.
 6c. remove_veil         : renksiz sis perdesini kaldırır, ama koyu yerlerde rengi patlatmaz.
     haze_strength       : sis gidermenin ŞİDDETİNİ fotoğrafın ne kadar puslu olduğuna göre seçer.
+6d. lost_channel_share, mute_colors : yeşil/mavi kanalı neredeyse boş fotoğraflarda (göl, yosunlu
+    yeşil su) uydurma renk yerine soluk, nötre yakın renk (her modda; UIEB'de tetiklenmez).
 
 Neden ayrı adımlar? Bölge kuralı (4. adım) bir karedeki ORTALAMA renge bakar. Aynı karede
 ortalamadan daha kırmızımsı pikseller de vardır (yüzeye yakın parlak su, gümüş balık).
@@ -13,6 +15,7 @@ import cv2
 import numpy as np
 
 LUMA = np.array([0.299, 0.587, 0.114], dtype=np.float32)
+LOST_MEDIAN = 0.04   # kanalın ortancası bunun altındaysa pus ölçümünde "boş kanal" sayılır
 
 
 def _smooth01(x: np.ndarray, a: float, b: float) -> np.ndarray:
@@ -28,24 +31,50 @@ def _sample(img: np.ndarray) -> np.ndarray:
 
 
 def haze_strength(img: np.ndarray, s_min: float, s_max: float, h0: float, h1: float,
-                  r0: float, r1: float, lo: float = 1.0) -> tuple[float, float, float]:
+                  r0: float, r1: float, lo: float = 1.0, source: str = "gb",
+                  contrast: float | None = None, c_lo: float = 0.06, c_hi: float = 0.12,
+                  c_cut: float = 0.5) -> tuple[float, float, float]:
     """Uyarlanır sis giderme şiddeti. (şiddet, pus oranı h, parlaklık aralığı) döndürür.
 
     Benzetme: gözlüğü ne kadar sileceğimize, camın ne kadar buğulu olduğuna bakarak karar veririz.
-        perde v   = kanalların en karanlık %lo değerlerinin en küçüğü (remove_veil ile aynı)
-        pus oranı = v / p99(parlaklık)     → en parlak yerin ne kadarı "perde"?
-        aralık    = p99 - p1               → fotoğrafta gerçek bir siyah-beyaz farkı var mı?
-        şiddet    = [s_min + (s_max - s_min) · smoothstep(h0, h1, h)] · smoothstep(r0, r1, aralık)
+    Üç bilgi birlikte kullanılır:
+      1. Karanlık düzey (perde v): fotoğrafın en karanlık yerleri bile ne kadar açık?
+           source = "gb"  : v = yeşil ve mavinin küçüğünün en karanlık %lo değeri
+           source = "rgb" : v = üç kanalın en karanlık %lo değerlerinin en küçüğü (eski yol)
+         Neden "gb"? Su altında kırmızı zaten neredeyse sıfırdır. Eski yolda puslu bir fotoğrafta bile
+         v ≈ 0 çıkıyor, sis giderme hep en düşük şiddette kalıyordu (34 fotoğrafın 29'unda 0,10).
+      2. Parlaklık aralığı p99 - p1: gerçek bir siyah-beyaz farkı var mı? (çok darsa dokunma)
+      3. Yerel kontrast (bölgelerin parlaklık std'sinin ortancası): dokular zaten keskinse fotoğraf
+         puslu değildir, sadece aydınlıktır. Kontrast c_lo'dan c_hi'ye çıktıkça pus tahmini c_cut
+         oranında (varsayılan yarıya) indirilir.
+        pus oranı h = v / p99(parlaklık) · [1 - c_cut · smoothstep(c_lo, c_hi, kontrast)]
+        şiddet      = [s_min + (s_max - s_min) · smoothstep(h0, h1, h)] · smoothstep(r0, r1, aralık)
     Varsayılanlarla (s_min 0,10, s_max 0,80, h0 0,10, h1 0,50):
-        net (h ≈ 0,05)          → 0,10        hafif puslu (h ≈ 0,25) → ≈ 0,33
+        net (h ≈ 0,05)          → 0,10        hafif puslu (h ≈ 0,25) → ≈ 0,32
         orta puslu (h ≈ 0,35)   → ≈ 0,58      yoğun puslu (h ≥ 0,50) → 0,80
         düz gri (aralık ≈ 0)    → 0 (dokunma)
     """
     sample = _sample(img)
     lum = sample @ LUMA
     p1, p99 = np.percentile(lum, [1, 99])
-    veil = float(np.percentile(sample.reshape(-1, 3), lo, axis=0).min())
+    if source == "gb":
+        # Kanallardan biri neredeyse boşsa (ör. yeşil suda mavi ≈ 0) onu ölçüme katma; yoksa
+        # "en karanlık değer" hep 0 çıkar ve en sisli fotoğraf bile puslu sayılmaz.
+        g_med, b_med = np.median(sample[..., 1]), np.median(sample[..., 2])
+        if b_med < LOST_MEDIAN <= g_med:
+            dark = sample[..., 1]
+        elif g_med < LOST_MEDIAN <= b_med:
+            dark = sample[..., 2]
+        else:
+            dark = np.minimum(sample[..., 1], sample[..., 2])
+        veil = float(np.percentile(dark, lo))
+    elif source == "rgb":
+        veil = float(np.percentile(sample.reshape(-1, 3), lo, axis=0).min())
+    else:
+        raise ValueError(f"Bilinmeyen pus kaynağı: {source} (gb ya da rgb olmalı)")
     h = veil / max(float(p99), 1e-3)
+    if contrast is not None:
+        h *= 1.0 - c_cut * float(_smooth01(np.float32(contrast), c_lo, c_hi))
     dyn = float(p99 - p1)
     s = (s_min + (s_max - s_min) * float(_smooth01(np.float32(h), h0, h1))) * float(_smooth01(np.float32(dyn), r0, r1))
     return s, h, dyn
@@ -157,3 +186,29 @@ def limit_red_overshoot(img: np.ndarray, original: np.ndarray, water: np.ndarray
     out = img.copy()
     out[..., 0] = np.clip(r_new, 0.0, 1.0)
     return out.astype(np.float32)
+
+
+def lost_channel_share(img: np.ndarray, c0: float = 0.02, c1: float = 0.06) -> float:
+    """Yeşil ya da mavi kanal ne kadar "kaybolmuş"? 0 = hayır, 1 = tamamen.
+
+    Okyanusta kaybolan renk kırmızıdır; yöntemimiz bunu kazançla geri getirir. Göl ya da yosunlu
+    yeşil suda ise MAVİ kaybolur: piksellerin yarısından çoğunda mavi tam 0 olabilir. 0'ı hangi
+    kazançla çarparsak çarpalım 0 kalır; kırmızı + yeşil kalır, o da sarı-zeytin demektir.
+    Ölçü: kanalın ortancası (piksellerin yarısı bundan koyu). Ortanca c1'in üstündeyse 0,
+    c0'ın altındaysa 1, arada yumuşak geçiş. Kırmızıya bakılmaz (onu kural zaten düzeltiyor).
+    UIEB'deki 491 fotoğrafın en küçük mavi/yeşil ortancası ≈ 0,09; yani orada hep 0 çıkar.
+    """
+    sample = _sample(img)
+    med = np.median(sample[..., 1:3].reshape(-1, 2), axis=0)
+    return float((1.0 - _smooth01(np.float32(med.min()), c0, c1)))
+
+
+def mute_colors(img: np.ndarray, keep: float) -> np.ndarray:
+    """Renkleri parlaklığa doğru kısar: sonuç = L + keep · (renk - L).
+
+    keep = 1 hiçbir şey yapmaz, keep = 0 siyah-beyaz yapar. Kanal kaybolmuşsa gerçek rengi
+    bilemeyiz; uydurma (yanlış) bir renk yerine dürüst, soluk bir renk göstermek daha doğrudur.
+    Benzetme: siyah-beyaz fotoğrafı rastgele boyamak yerine hafif renkli bırakmak.
+    """
+    lum = (img @ LUMA)[..., None]
+    return np.clip(lum + keep * (img - lum), 0.0, 1.0).astype(np.float32)

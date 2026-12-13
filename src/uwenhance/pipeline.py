@@ -17,15 +17,20 @@ Adımlar:
     6a   parlak yerleri koruma (görsel mod)
     6    düzeltmeyi uygulama (gamma: kanal ya da parlaklık yolu)
     6b   kırmızı taşmasını frenleme (görsel mod)
-    6c   uyarlanır sis giderme (görsel mod)
-    7    CLAHE (uyarlanır), keskinleştirme (uyarlanır)
+    6c   uyarlanır sis giderme (görsel mod): pus yeşil-mavi kanaldan ölçülür, yerel kontrast yüksekse
+         azaltılır; fotoğrafın çoğu zaten iyiyse (maske ortalaması düşük) şiddet ayrıca hafifletilir
+    (yarı su üstü fotoğraf: enhance_auto su yüzeyini bulur, enhance_split yalnızca altını düzeltir)
+    6d   kaybolmuş kanal koruması: yeşil ya da mavi neredeyse boşsa (göl, yosunlu yeşil su) gerçek
+         renk bilinemez; uydurma sarı yerine renkler kısılır (her modda; UIEB'de tetiklenmez)
+    7    CLAHE (uyarlanır), keskinleştirme (uyarlanır). Görsel modda açık su koruması: düz suda
+         CLAHE azaltılır ve kenar koruyucu yumuşatma yapılır (sıkıştırma kareleri büyümesin)
     8    iyi bölgeleri koruma maskesi m (0 = orijinali koru, 1 = işle). Bölgesel işlemlerin hepsi
          m ile sınırlanır: renk/gamma sonucu (1-m)·orijinal + m·düzeltilmiş olur, CLAHE ve
          keskinleştirme miktarları m ile çarpılır. Sis giderme ise fotoğrafın tamamına aynı şiddette
          uygulanan TEK bir karardır (şiddeti pusa göre); maskeden sonra gelir, böylece korunan ve
          işlenen bölgeler arasında "yama" görüntüsü oluşmaz.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import cv2
@@ -34,13 +39,15 @@ import numpy as np
 from .config import Params
 from .contrast import clahe_amount, noise_share, region_contrast_stats
 from .correction import apply_correction
-from .dehaze import haze_strength, limit_red_overshoot, protect_highlights, remove_veil, water_map
+from .dehaze import (haze_strength, limit_red_overshoot, lost_channel_share, mute_colors, protect_highlights,
+                     remove_veil, water_map)
 from .global_blend import blend_toward_global
 from .image_io import read_image, resize_max_side
 from .postprocess import postprocess
 from .regions import LUMA, RegionStats, analyze_regions, split_regions
 from .rule import Correction, compute_correction, smoothstep
 from .smoothing import blocky, coefficient_maps, neighbor_average, upsample
+from .waterline import detect_waterline, line_rows
 
 
 @dataclass
@@ -57,6 +64,8 @@ class EnhanceResult:
     sharpen: np.ndarray | None = None        # (rows, cols) bölge başına ortalama keskinleştirme
     dehaze: float | None = None              # kullanılan sis giderme şiddeti (görsel mod)
     haze: float | None = None                # ölçülen pus oranı h (görsel mod)
+    lost: float = 0.0                        # kaybolmuş kanal payı (0 = yok, 1 = yeşil/mavi tamamen boş)
+    top: int = 0                             # yarı su üstü fotoğrafta su altı bölümünün başladığı satır
 
 
 def grid_to_map(grid: np.ndarray, height: int, width: int, kernel: int, smooth: bool) -> np.ndarray:
@@ -135,10 +144,15 @@ def enhance(img: np.ndarray, p: Params = Params()) -> EnhanceResult:
     corrected = apply_correction(img, gain_map, gamma_map, p.gamma_mode)           # 6
 
     water = None
-    if p.use_red_guard or (p.use_postprocess and p.use_adaptive_sharpen):
+    if p.use_red_guard or (p.use_postprocess and p.use_adaptive_sharpen) or p.clahe_water_cut > 0 \
+            or p.denoise_water > 0:
         water = water_map(small)
         if water.shape != (h, w):
             water = cv2.resize(water, (w, h), interpolation=cv2.INTER_LINEAR)
+    if p.denoise_water > 0:
+        smooth = cv2.bilateralFilter(corrected.astype(np.float32), 5, 0.035, 5)
+        a = (p.denoise_water * water)[..., None]
+        corrected = ((1.0 - a) * corrected + a * smooth).astype(np.float32)
     if p.use_red_guard:  # görsel mod: eklenen kırmızı taşmasın
         corrected = limit_red_overshoot(corrected, img, water,
                                         p.red_q_dark, p.red_q_bright)              # 6b
@@ -147,12 +161,24 @@ def enhance(img: np.ndarray, p: Params = Params()) -> EnhanceResult:
     dehaze_s = haze = None
     if p.use_dehaze:     # görsel mod: renksiz sis perdesi, şiddeti pusa göre
         if p.dehaze_adaptive:
+            small_c = corrected if corrected.shape == small.shape else resize_max_side(corrected, p.max_side)
+            local_contrast = float(np.median(region_contrast_stats(small_c, p.grid_rows, p.grid_cols)[0]))
             dehaze_s, haze, _ = haze_strength(corrected, p.dehaze_min, p.dehaze_strength,
-                                              p.haze_h0, p.haze_h1, p.range_r0, p.range_r1, p.dehaze_lo)
+                                              p.haze_h0, p.haze_h1, p.range_r0, p.range_r1, p.dehaze_lo,
+                                              p.haze_source, local_contrast, p.haze_contrast_lo,
+                                              p.haze_contrast_hi, p.haze_contrast_cut)
         else:
             dehaze_s = p.dehaze_strength
+        if keep is not None and p.dehaze_need_link > 0:   # fotoğrafın çoğu iyiyse sis giderme hafifler
+            dehaze_s *= (1.0 - p.dehaze_need_link) + p.dehaze_need_link * float(keep.mean())
         corrected = remove_veil(corrected, p.dehaze_lo, p.dehaze_hi, dehaze_s,
                                 p.dehaze_color_boost)                              # 6c
+
+    lost = 0.0
+    if p.use_lost_guard:                                                           # 6d
+        lost = lost_channel_share(img, p.lost_c0, p.lost_c1)
+        if lost > 0:
+            corrected = mute_colors(corrected, 1.0 - (1.0 - p.lost_color_keep) * lost)
 
     amount_grid = sharpen_grid = None
     if not p.use_postprocess:
@@ -166,6 +192,8 @@ def enhance(img: np.ndarray, p: Params = Params()) -> EnhanceResult:
             if keep is not None:
                 amount_grid = amount_grid * keep
             amount_map = grid_to_map(amount_grid, h, w, p.smooth_kernel, p.use_smoothing)
+            if p.clahe_water_cut > 0:
+                amount_map = (amount_map * (1.0 - p.clahe_water_cut * water)).astype(np.float32)
         elif p.use_clahe and mask is not None:
             amount_map = mask                                                      # sabit CLAHE, ama yalnızca gereken yerde
         sharpen_map = None
@@ -178,7 +206,49 @@ def enhance(img: np.ndarray, p: Params = Params()) -> EnhanceResult:
             sharpen_grid = region_means(sharpen_map, p.grid_rows, p.grid_cols)
         output = postprocess(corrected, p, amount_map, scale, sharpen_map)         # 7
     return EnhanceResult(output, corrected, stats, corr, gain_map, gamma_map, beta, amount_grid,
-                         keep, sharpen_grid, dehaze_s, haze)
+                         keep, sharpen_grid, dehaze_s, haze, lost)
+
+
+def enhance_split(img: np.ndarray, p: Params, waterline, soft: float = 0.03) -> EnhanceResult:
+    """Yarı su üstü, yarı su altı ("split shot") fotoğraf: yalnızca su yüzeyinin ALTI düzeltilir.
+
+    waterline: su yüzeyinin yeri, üstten oran. Ya tek sayı (0,4 = fotoğrafın %40 aşağısı, düz çizgi;
+               kullanıcı seçer) ya da sütun sütun oranlar dizisi (eğri çizgi; detect_waterline bulur).
+    soft     : geçiş bandının yarı genişliği, fotoğraf yüksekliğine oran (0,03 = %3).
+
+    Neden ayrı? Gökyüzü ve dağlar su altı gibi düzeltilirse kırmızı eklenir, pembe/mor olur. Ayrıca
+    analiz (bozulma skoru, global harmanlama, pus) gökyüzünü de görüp yanlış karar verir.
+    Çözüm: analizi ve düzeltmeyi SADECE çizginin biraz üstünden başlayan su altı parçasında yap,
+    sonra yumuşak bir geçişle birleştir:
+        maske(satır, sütun) = 0 (çizginin üstü, orijinal kalır) → 1 (çizginin altı, düzeltilmiş)
+    Benzetme: duvarın yalnızca alt yarısını boyarken bant çekmek; bandı da hafif silikleştirmek ki
+    sınır çizgi gibi görünmesin.
+    """
+    h, w = img.shape[:2]
+    half = max(1.0, soft * h)
+    rows_line = line_rows(np.clip(waterline, 0.0, 1.0), h, w)               # sütun başına satır
+    top = int(max(0.0, rows_line.min() - half))
+    if h - top < 16:              # su altı parçası çok küçük: dokunma
+        res = enhance(img, p)
+        return replace(res, output=img.copy(), corrected=img.copy(), top=h)
+    res = enhance(img[top:], p)
+    rows = np.arange(h, dtype=np.float32)[:, None]
+    m = smoothstep(0.0, 1.0, (rows - (rows_line[None, :] - half)) / (2.0 * half))[..., None]
+    out = img.copy()
+    out[top:] = res.output
+    out = ((1.0 - m) * img + m * out).astype(np.float32)
+    corrected = img.copy()
+    corrected[top:] = res.corrected
+    return replace(res, output=out, corrected=corrected, top=top)
+
+
+def enhance_auto(img: np.ndarray, p: Params) -> tuple[EnhanceResult, float | None]:
+    """Su yüzeyini kendisi arar: bulursa yalnızca altını düzeltir, bulamazsa normal düzeltir.
+    (sonuç, yüzeyin ortalama yeri ya da None) döndürür."""
+    line, info = detect_waterline(img)
+    if line is None:
+        return enhance(img, p), None
+    return enhance_split(img, p, line), info["ortalama_yer"]
 
 
 def enhance_file(path: str | Path, p: Params = Params(),

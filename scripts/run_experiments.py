@@ -19,6 +19,11 @@ Seçim ölçütü (varsayılan "birlesik"): adaylar her ölçüt için 0-1 aras�
     PSNR %30 + SSIM %30 + UCIQE %15 + bölgesel tutarlılık %10 + yeni kırpılma %15
 Tutarlılık ve yeni kırpılmada KÜÇÜK değer iyidir. Eşitlikte PSNR'ı yüksek olan seçilir.
 Yalnızca PSNR'a bakmak, referansa sayıca yakın ama soluk sonuçları seçtirebiliyordu.
+Anlamsız küçük farklar büyütülmesin diye her ölçütün "anlamlı en küçük farkı" vardır (MIN_SPAN):
+örneğin iki adayın PSNR'ı 18,5000 ve 18,5001 ise fark 0,20 dB'nin çok altında kaldığı için
+ikisi de neredeyse aynı puanı alır (eskiden biri 0, öbürü 1 alıyordu).
+Seçilen ayarlar results/secilen_ayarlar.json dosyasına da yazılır; web sitesi ve enhance_one.py
+bu dosyayı okuyarak AYNI ayarlarla çalışır.
 
 Yöntemler (iki aile):
   Karşılaştırma: renk düzeltmesi × CLAHE türü, her şey eşit koşulda
@@ -32,11 +37,23 @@ Yöntemler (iki aile):
   Ablasyon: "bizim"den tek bir parça çıkarılır (o parçanın katkısı = bizim - ablasyon)
       harmansiz, agirliksiz, yumusatmasiz, clahesiz (YALNIZCA CLAHE kapalı), sabit_clahe,
       sabit_kirmizi, son_sinirsiz, korumasiz, maskesiz, sabit_keskin, diger_gamma
+  Görsel mod ablasyonu: "gorsel_mod"dan tek parça çıkarılır
+      gorsel_sissiz (sis giderme yok), gorsel_sabit_sis (her fotoğrafa 0,4), gorsel_eski_pus
+      (pus tahmini eski yoldan: kırmızı dahil), gorsel_fren_yok (kırmızı taşma freni yok),
+      gorsel_maskesiz (koruma maskesi yok), gorsel_su_korumasiz (açık suda CLAHE azaltma ve
+      yumuşatma yok)
+  Ayar seçimi bir özelliği zaten kapattıysa (ör. maske "kapalı" seçildi) o özelliğin ablasyonu
+  ana yöntemle AYNI ayara düşer. Bu satırlar özet tablosunda "not" sütununda işaretlenir:
+  aradaki farkın sıfır çıkması özelliğin işe yaramadığını göstermez, özellik zaten kullanılmıyordur.
+  Ayarı farklı olduğu hâlde puanları ana yöntemle neredeyse aynı çıkan ablasyonlar da işaretlenir
+  (ör. β ≈ 0 iken son_sinirsiz): özellik bu fotoğraflarda etkisiz kalmıştır.
 
 Çıktılar (results/ klasörü):
     scores_per_image.csv   her fotoğraf × her yöntem: PSNR, SSIM, UCIQE, tutarlılık, kırpılma,
                            yeni kırpılma, iyi bölge değişimi, β (yalnızca β'sı olan yöntemlerde)
-    summary.csv            yöntem × grup (A, B, C, hepsi) ortalamaları
+    summary.csv            yöntem × grup (A, B, C, hepsi) ortalamaları; n_renk_iyi / n_tam_iyi = iyi bölge
+                           ölçütünün kaç fotoğraftan hesaplandığı (iyi bölgesi olmayan fotoğraf sayılmaz)
+    secilen_ayarlar.json   seçilen ayarların tamamı (web sitesi bunu okur)
     secilen_ayarlar.txt    seçilen ayarlar ve her aşamadaki aday puanları
     images/<yöntem>/...    --save-images verilirse sonuç görüntüleri
 
@@ -56,7 +73,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
-from uwenhance import Params, enhance, read_image, save_image  # noqa: E402
+from uwenhance import Params, enhance, read_image, save_image, save_params  # noqa: E402
 from uwenhance.baselines import global_gray_world  # noqa: E402
 from uwenhance.metrics import evaluate  # noqa: E402
 
@@ -67,19 +84,23 @@ BLEND_CANDIDATES = [(0.05, 0.20), (0.10, 0.25), (0.15, 0.30), (0.20, 0.35), (0.2
 RED_CANDIDATES = [None, (1.2, 1.8), (1.4, 1.8), (1.4, 2.0), (1.6, 2.0), (1.4, 2.2)]   # None = sabit 1,8
 PROTECT_CANDIDATES = [None, (0.04, 0.12), (0.06, 0.18), (0.10, 0.25)]                 # None = kapalı
 CLAHE_CANDIDATES = [(1.0, 0.4), (1.0, 0.6), (1.0, 0.8), (1.0, 1.0), (1.5, 0.8), (2.0, 0.6), (2.0, 0.8)]  # (clip, a_max)
-KEEP_CANDIDATES = [None, 0.10, 0.25, 0.40]                                             # None = maske kapalı
+KEEP_CANDIDATES = [None, 0.10, 0.25, 0.40, 0.60, 0.80]                                 # None = maske kapalı
 GAMMA_CANDIDATES = ["kanal", "parlaklik"]
 
 # Birleşik seçim ölçütünün ağırlıkları. Eksi işaret: küçük değer iyidir.
 WEIGHTS = {"psnr": 0.30, "ssim": 0.30, "uciqe": 0.15, "tutarlilik": -0.10, "yeni_kirpilma": -0.15}
-METRIC_KEYS = ["psnr", "ssim", "uciqe", "tutarlilik", "kirpilma", "yeni_kirpilma", "iyi_mae"]
+# Her ölçütün "anlamlı en küçük farkı": adaylar arasındaki fark bundan küçükse puan farkı da küçük kalır.
+MIN_SPAN = {"psnr": 0.20, "ssim": 0.005, "uciqe": 0.005, "tutarlilik": 0.005, "yeni_kirpilma": 0.50}
+METRIC_KEYS = ["psnr", "ssim", "uciqe", "tutarlilik", "kirpilma", "yeni_kirpilma", "renk_iyi_mae", "tam_iyi_mae"]
 
 
 def ours(p: Params):
-    """Bizim yöntemin bir ayarı: (sonuç, β) döndüren fonksiyon."""
+    """Bizim yöntemin bir ayarı: (sonuç, β) döndüren fonksiyon. Ayarlar fonksiyona iliştirilir
+    (run.params), böylece aynı ayara düşen yöntemler sonradan bulunabilir."""
     def run(img):
         res = enhance(img, p)
         return res.output, res.beta
+    run.params = p
     return run
 
 
@@ -92,6 +113,7 @@ def make_methods(p: Params) -> dict:
     """Her yöntem: ad → (açıklama, görüntüyü alıp (sonuç, β) döndüren fonksiyon)."""
     fair = dict(use_keep_mask=False, use_adaptive_sharpen=False)   # karşılaştırmada yalnızca renk × CLAHE değişsin
     other_gamma = "parlaklik" if p.gamma_mode == "kanal" else "kanal"
+    v = p.to_visual()
     return {
         # --- karşılaştırma (renk düzeltmesi × CLAHE türü) ---
         "girdi":            ("Hiç işlem yok (ham fotoğraf)",                 no_beta(lambda img: img)),
@@ -101,7 +123,7 @@ def make_methods(p: Params) -> dict:
                              ours(p.with_(use_global_blend=False, use_adaptive_clahe=False, **fair))),
         "bolgesel_adaptif": ("Bölgesel renk + adaptif CLAHE",                ours(p.with_(use_global_blend=False, **fair))),
         "bizim":            ("Tam yöntem (seçilen ayarlarla)",              ours(p)),
-        "gorsel_mod":       ("Web sitesindeki görsel mod",                   ours(p.to_visual())),
+        "gorsel_mod":       ("Web sitesindeki görsel mod",                   ours(v)),
         # --- ablasyon: bizim yöntemden tek parça çıkarılır ---
         "harmansiz":     ("Global harmanlama yok",                 ours(p.with_(use_global_blend=False))),
         "agirliksiz":    ("İyi bölgeleri de düzeltir (w = 1)",     ours(p.with_(use_weight=False))),
@@ -114,7 +136,31 @@ def make_methods(p: Params) -> dict:
         "maskesiz":      ("İyi bölge koruma maskesi yok",          ours(p.with_(use_keep_mask=False))),
         "sabit_keskin":  ("Her yere aynı keskinleştirme",          ours(p.with_(use_adaptive_sharpen=False))),
         "diger_gamma":   (f"Gamma '{other_gamma}' yolundan",       ours(p.with_(gamma_mode=other_gamma))),
+        # --- görsel mod ablasyonu: gorsel_mod'dan tek parça çıkarılır ---
+        "gorsel_sissiz":    ("Görsel mod, sis giderme yok",
+                             ours(v.with_(dehaze_adaptive=False, dehaze_strength=0.0, dehaze_need_link=0.0))),
+        "gorsel_sabit_sis": ("Görsel mod, her fotoğrafa sabit 0,4 sis giderme",
+                             ours(v.with_(dehaze_adaptive=False, dehaze_strength=0.4, dehaze_need_link=0.0))),
+        "gorsel_eski_pus":  ("Görsel mod, pus tahmini eski yoldan (kırmızı dahil)",
+                             ours(v.with_(haze_source="rgb", haze_contrast_cut=0.0, dehaze_need_link=0.0))),
+        "gorsel_fren_yok":  ("Görsel mod, kırmızı taşma freni yok", ours(v.with_(use_red_guard=False))),
+        "gorsel_maskesiz":  ("Görsel mod, koruma maskesi yok",     ours(v.with_(use_keep_mask=False))),
+        "gorsel_su_korumasiz": ("Görsel mod, açık su koruması yok (CLAHE + yumuşatma)",
+                                ours(v.with_(clahe_water_cut=0.0, denoise_water=0.0))),
     }
+
+
+def same_as(methods: dict) -> dict[str, str]:
+    """Ana yöntemle (bizim / gorsel_mod) birebir aynı ayara düşen ablasyonlar: yöntem → not."""
+    params = {m: getattr(fn, "params", None) for m, (_, fn) in methods.items()}
+    notes = {}
+    for m, prm in params.items():
+        if prm is None or m in ("bizim", "gorsel_mod"):
+            continue
+        for main in ("bizim", "gorsel_mod"):
+            if prm == params.get(main):
+                notes[m] = f"{main} ile aynı ayar (özellik zaten kapalı seçildi)"
+    return notes
 
 
 METHODS = make_methods(P)
@@ -162,6 +208,7 @@ def mean_of(rows: list[dict], key: str):
 def summarize(rows: list[dict]) -> list[dict]:
     """Yöntem × grup ortalamaları (ayar fotoğrafları hariç)."""
     test = [r for r in rows if not r["tune"]]
+    notes = same_as(METHODS)
     out = []
     for method in METHODS:
         for group in ["A", "B", "C", "hepsi"]:
@@ -171,8 +218,41 @@ def summarize(rows: list[dict]) -> list[dict]:
             row = {"method": method, "group": group, "n": len(sel)}
             for key in METRIC_KEYS + ["beta"]:
                 row[key] = mean_of(sel, key)
+            row["n_renk_iyi"] = sum(1 for r in sel if r["renk_iyi_mae"] != "")
+            row["n_tam_iyi"] = sum(1 for r in sel if r["tam_iyi_mae"] != "")
+            row["not"] = notes.get(method, "")
             out.append(row)
+    for method, note in near_same(out).items():
+        for row in out:
+            if row["method"] == method and not row["not"]:
+                row["not"] = note
     return out
+
+
+NOT_ABLATION = {"girdi", "global", "global_adaptif", "bolgesel_sabit", "bolgesel_adaptif", "bizim", "gorsel_mod"}
+NEAR_TOL = {"psnr": 0.01, "ssim": 0.0005, "uciqe": 0.0005, "yeni_kirpilma": 0.01}
+
+
+def near_same(summary: list[dict]) -> dict[str, str]:
+    """Ayarı farklı olsa da sonuçları ana yöntemle neredeyse aynı çıkan ablasyonlar: yöntem → not.
+
+    Örnek: β ≈ 0 olan fotoğraflarda "son_sinirsiz" (kırmızı sınırı haritada tekrar uygulanmaz)
+    bizim ile aynı sonucu verir, çünkü sınırın etkisi zaten globale harmanlanmıştır.
+    Bu bir hata değildir; raporda "bu fotoğraflarda etkisiz kaldı" diye yazılmalıdır.
+    """
+    hepsi = {r["method"]: r for r in summary if r["group"] == "hepsi"}
+    notes = {}
+    for m, r in hepsi.items():
+        if m in NOT_ABLATION:
+            continue
+        main = "gorsel_mod" if m.startswith("gorsel_") else "bizim"
+        ref = hepsi.get(main)
+        if ref is None:
+            continue
+        diffs = [abs(r[k] - ref[k]) <= tol for k, tol in NEAR_TOL.items() if r[k] != "" and ref[k] != ""]
+        if diffs and all(diffs):
+            notes[m] = f"sonuçlar {main} ile neredeyse aynı (bu fotoğraflarda özellik etkisiz kaldı)"
+    return notes
 
 
 def write_csv(path: Path, rows: list[dict]) -> None:
@@ -189,10 +269,17 @@ def _fmt(v, d: int) -> str:
 
 def print_table(summary: list[dict]) -> None:
     """Konsola: önce bütün yöntemlerin 'hepsi' satırı, sonra ana yöntemlerin grup grup sonuçları."""
-    head = f"{'yöntem':<17}{'grup':<6}{'n':>3}{'PSNR':>8}{'SSIM':>7}{'UCIQE':>7}{'tutarl':>8}{'yeniKrp':>8}{'iyiMAE':>8}{'β':>6}"
-    line = lambda r: (f"{r['method']:<17}{r['group']:<6}{r['n']:>3}{_fmt(r['psnr'], 2):>8}{_fmt(r['ssim'], 3):>7}"
-                      f"{_fmt(r['uciqe'], 3):>7}{_fmt(r['tutarlilik'], 3):>8}{_fmt(r['yeni_kirpilma'], 2):>8}"
-                      f"{_fmt(r['iyi_mae'], 2):>8}{_fmt(r['beta'], 2):>6}")
+    head = (f"{'yöntem':<17}{'grup':<6}{'n':>3}{'PSNR':>8}{'SSIM':>7}{'UCIQE':>7}{'tutarl':>8}{'yeniKrp':>8}"
+            f"{'renkİyi(n)':>12}{'tamİyi(n)':>12}{'β':>6}")
+    def _iyi(r, key, nkey):
+        return f"{_fmt(r[key], 2)}({r[nkey]})"
+
+    def line(r):
+        return (f"{r['method']:<17}{r['group']:<6}{r['n']:>3}{_fmt(r['psnr'], 2):>8}{_fmt(r['ssim'], 3):>7}"
+                f"{_fmt(r['uciqe'], 3):>7}{_fmt(r['tutarlilik'], 3):>8}{_fmt(r['yeni_kirpilma'], 2):>8}"
+                f"{_iyi(r, 'renk_iyi_mae', 'n_renk_iyi'):>12}{_iyi(r, 'tam_iyi_mae', 'n_tam_iyi'):>12}"
+                f"{_fmt(r['beta'], 2):>6}" + ("  *" if r["not"] else ""))
+
     print("\nBÜTÜN YÖNTEMLER (test fotoğraflarının hepsi)\n" + head + "\n" + "-" * len(head))
     for r in summary:
         if r["group"] == "hepsi":
@@ -201,6 +288,11 @@ def print_table(summary: list[dict]) -> None:
     for r in summary:
         if r["method"] in {"girdi", "global", "bizim", "gorsel_mod"} and r["group"] != "hepsi":
             print(line(r))
+    flagged = sorted({(r["method"], r["not"]) for r in summary if r["not"]})
+    if flagged:
+        print("\n* Ana yöntemle aynı ayara düşen ya da aynı sonucu veren ablasyonlar:")
+        for m, note in flagged:
+            print(f"  {m}: {note}")
 
 
 def load_tune_pairs(items: list[dict], raw_dir: Path, ref_dir: Path) -> list[tuple]:
@@ -217,15 +309,13 @@ def load_tune_pairs(items: list[dict], raw_dir: Path, ref_dir: Path) -> list[tup
 def combined(table: list[dict]) -> list[float]:
     """Adayların birleşik puanı (0-1). Her ölçüt adaylar arasında 0-1'e yerleştirilir, sonra ağırlıklı toplanır.
 
-    Örnek: 3 adayın PSNR'ı 18, 19, 20 ise PSNR payları 0, 0,5, 1 olur. Bütün adaylar eşitse
-    o ölçüt kimseyi öne geçirmez (hepsine 0).
+    Örnek: 3 adayın PSNR'ı 18, 19, 20 ise PSNR payları 0, 0,5, 1 olur. Fark MIN_SPAN'dan küçükse
+    (ör. 18,50 ve 18,55; PSNR için 0,20) paylar 0 ve 0,25 olur: küçük fark küçük etki yapar.
     """
     total = np.zeros(len(table))
     for key, weight in WEIGHTS.items():
         vals = np.array([t[key] for t in table], dtype=float)
-        span = vals.max() - vals.min()
-        if span < 1e-12:          # bütün adaylar eşit: bu ölçüt kimseyi öne geçirmez
-            continue
+        span = max(vals.max() - vals.min(), MIN_SPAN[key])   # anlamsız küçük fark büyütülmez
         norm = (vals - vals.min()) / span
         total += abs(weight) * (norm if weight > 0 else 1.0 - norm)
     return list(total)
@@ -369,6 +459,7 @@ def main() -> None:
     if summary:
         write_csv(args.out / "summary.csv", summary)
         print_table(summary)
+    save_params(p, args.out / "secilen_ayarlar.json")
     chosen = describe(p)
     print("\nKullanılan ayarlar:")
     for line in chosen:
@@ -377,6 +468,7 @@ def main() -> None:
         "Seçilen ayarlar\n" + "\n".join("  " + c for c in chosen) + "\n\nAyar seçimi ayrıntısı\n"
         + "\n".join(log) + "\n", encoding="utf-8")
     print(f"Bitti ({time.time() - start:.0f} sn). Tablolar: {args.out}")
+    print(f"Seçilen ayarlar web sitesi için kaydedildi: {args.out / 'secilen_ayarlar.json'}")
     print("Yöntemler:")
     for m, (desc, _) in METHODS.items():
         print(f"  {m:<17}{desc}")
