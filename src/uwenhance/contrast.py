@@ -22,7 +22,13 @@ Her bölge için (renk düzeltmesinden sonraki görüntüde):
     çok soluk ve aydınlık (std 0,03, L 0,6)      → a ≈ 0,80
     çok karanlık ve gürültülü (L 0,05)           → a ≈ 0 (sınırlı)
 
-Son birleştirme (postprocess.py):  L_son = (1 - a) · L + a · L_CLAHE
+Son birleştirme (postprocess.py): CLAHE'li görüntü önce renkli uzaya çevrilir, sonra
+    son = (1 - a) · orijinal + a · CLAHE'li     (renk kırpılmasın diye renkli uzayda karıştırılır)
+
+Aynı ölçümler iki iş daha görür:
+    gürültü payı n = smoothstep(noise_lo, noise_hi, gürültü / kontrast)   (0 = temiz, 1 = gürültülü)
+        → uyarlanır keskinleştirme: k = sharpen_amount · (1 - su) · (1 - n)
+    kontrast ihtiyacı (yukarıdaki "ihtiyaç") → iyi bölge koruma maskesi (pipeline.py)
 """
 import numpy as np
 
@@ -60,12 +66,21 @@ def region_contrast_stats(img: np.ndarray, rows: int, cols: int) -> tuple[np.nda
     return contrast, bright, noise
 
 
+def noise_share(contrast: np.ndarray, noise: np.ndarray, p: Params) -> np.ndarray:
+    """Gürültü payı n (0-1): bölgedeki titreşimin, gerçek kontrasta oranı ne kadar büyük?"""
+    return smoothstep(p.noise_lo, p.noise_hi, noise / np.maximum(contrast, 1e-4)).astype(np.float32)
+
+
+def contrast_need(contrast: np.ndarray, p: Params) -> np.ndarray:
+    """Kontrast ihtiyacı (0-1): soluk bölge → 1, zaten net bölge → 0."""
+    return (1.0 - smoothstep(p.contrast_lo, p.contrast_hi, contrast)).astype(np.float32)
+
+
 def clahe_amount(contrast: np.ndarray, bright: np.ndarray, noise: np.ndarray, p: Params) -> np.ndarray:
     """Bölge başına CLAHE miktarı a (0 - clahe_amount_max)."""
-    need = 1.0 - smoothstep(p.contrast_lo, p.contrast_hi, contrast)
+    need = contrast_need(contrast, p)
     dark_brake = smoothstep(p.dark_lo, p.dark_hi, bright)
-    noise_ratio = noise / np.maximum(contrast, 1e-4)
-    noise_brake = 1.0 - 0.7 * smoothstep(p.noise_lo, p.noise_hi, noise_ratio)
+    noise_brake = 1.0 - 0.7 * noise_share(contrast, noise, p)
     return (p.clahe_amount_max * need * dark_brake * noise_brake).astype(np.float32)
 
 

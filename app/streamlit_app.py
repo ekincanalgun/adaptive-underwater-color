@@ -32,7 +32,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from uwenhance import Params, decode_image, encode_image, enhance  # noqa: E402
 from uwenhance.baselines import global_gray_world  # noqa: E402
 from uwenhance.image_io import resize_max_side  # noqa: E402
-from uwenhance.metrics import uciqe  # noqa: E402
+from uwenhance.metrics import new_clipping_ratio, uciqe  # noqa: E402
 from uwenhance.viz import report_figure  # noqa: E402
 
 P_VISUAL = Params.visual()   # sis giderme + kırmızı freni + su haritası açık
@@ -149,7 +149,11 @@ def process(data: bytes, visual: bool) -> dict:
         "global": resize_max_side(global_gray_world(small_in, P), PREVIEW_SIDE),
         "beta": res.beta,
         # β ≈ 0 ise bütün fotoğrafa tek ayar uygulanır; "dokunulmayan bölge" anlamını yitirir
-        "untouched": int((res.correction.weight == 0).sum()),
+        # Koruma maskesi: işlem ihtiyacı olmadığı için orijinali (büyük ölçüde) korunan bölgeler
+        "kept": None if res.keep is None else int((res.keep < 0.5).sum()),
+        "dehaze": res.dehaze,
+        "haze": res.haze,
+        "new_clip": new_clipping_ratio(small_in, small_out),
         "regions": int(res.correction.weight.size),
         "uciqe_before": uciqe(small_in),
         "uciqe_after": uciqe(small_out),
@@ -296,7 +300,8 @@ HOW_STEPS = [
                       "Buna göre 0 ile 1 arasında bir puan alır."),
     ("Gerektiği kadar düzelt", "Bozuk karelerde kırmızı geri getirilir, iyi karelere dokunulmaz. "
                                "Kare sınırları yumuşatılır ki ek yeri görünmesin."),
-    ("Son rötuş", "Soluk yerlere bölgeye göre kontrast eklenir, gerekirse sis perdesi kaldırılır."),
+    ("Son rötuş", "Soluk yerlere bölgeye göre kontrast eklenir, sis perdesi pusa göre kaldırılır. "
+                  "Zaten iyi olan bölgelerin orijinal hâli korunur."),
 ]
 
 
@@ -394,19 +399,19 @@ m1.metric("Renk canlılığı (UCIQE)", f"{r['uciqe_after']:.3f}",
           f"{r['uciqe_after'] - r['uciqe_before']:+.3f}",
           help="Referans gerektirmeyen su altı kalite puanı; büyük = daha canlı ve kontrastlı. "
                "Küçük ok, fotoğrafın önceki hâline göre farkı gösterir.")
-if r["beta"] > 0.95:
-    untouched_text = f"{r['untouched']} / {r['regions']}"
-elif r["beta"] < 0.05:
-    untouched_text = "tek ayar"
-else:
-    untouched_text = "karışık"
-m2.metric("Dokunulmayan bölge", untouched_text,
-          help="Zaten iyi olduğu için hiç değiştirilmeyen bölge sayısı. Düzeltmenin bir kısmı ya da tamamı "
-               "tek ayarla yapıldıysa her bölgeye biraz dokunulur; o zaman 'karışık' ya da 'tek ayar' yazar.")
+m2.metric("Korunan bölge", "-" if r["kept"] is None else f"{r['kept']} / {r['regions']}",
+          help="Rengi, parlaklığı ve kontrastı zaten iyi olduğu için orijinal hâli korunan bölge sayısı. "
+               "Bu bölgelerde renk düzeltmesi, CLAHE ve keskinleştirme uygulanmaz.")
 m3.metric("Bölgesellik (β)", f"{r['beta']:.2f}",
           help="0 = tüm fotoğrafa tek ayar, 1 = her bölge ayrı ayrı düzeltildi.")
-m4.metric("Boyut (piksel)", r["size"],
-          help=f"İndirilecek fotoğrafın boyutu. Düzeltme {r['seconds']:.1f} saniye sürdü.")
+if r["dehaze"] is None:
+    m4.metric("Sis giderme", "kapalı", help="Görsel mod kapalıyken sis giderilmez (deneylerdeki sade ayarlar).")
+else:
+    m4.metric("Sis giderme", f"%{r['dehaze'] * 100:.0f}",
+              help=f"Sis giderme şiddeti fotoğrafın ne kadar puslu olduğuna göre seçildi "
+                   f"(ölçülen pus oranı {r['haze']:.2f}). Net fotoğrafa az, puslu fotoğrafa çok uygulanır.")
+st.caption(f"Boyut {r['size']} piksel · düzeltme {r['seconds']:.1f} saniye sürdü · "
+           f"yeni kırpılan piksel %{r['new_clip']:.1f} (tam siyah ya da tam beyaza dönen, önceden öyle olmayan pikseller)")
 
 tabs = st.tabs(["🔍 Kaydırarak karşılaştır", "🖼️ Yan yana", "⚖️ Klasik yöntemle",
                 "🗺️ Bölge haritası", "📊 Renk dağılımı", "❓ Nasıl çalışır?"])
@@ -433,7 +438,8 @@ with tabs[3]:
         "**ağırlık** 0 ise bölgeye dokunulmamıştır; **kırmızı kazancı** kırmızının kaç katına çıkarıldığını gösterir. "
         "**Doğal renk koruma ρ** 1'e yakınsa bölge çevresinden farklı renkte bir nesne (mercan, balık) sayılmıştır; "
         "**CLAHE miktarı a** bölgeye ne kadar kontrast eklendiğini, **kırmızı üst sınırı** da bölgenin "
-        "parlaklığına göre kırmızının en fazla kaç katına çıkabileceğini gösterir."
+        "parlaklığına göre kırmızının en fazla kaç katına çıkabileceğini gösterir. **İşlem maskesi** 0 olan "
+        "bölgelerde orijinal korunmuştur; **keskinleştirme** açık suda ve gürültülü yerlerde azdır."
     )
     st.pyplot(report_figure(r["original"], r["result"]))
 

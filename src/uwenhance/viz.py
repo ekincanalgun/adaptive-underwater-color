@@ -1,4 +1,5 @@
-"""Görselleştirme: önce/sonra ve bölgesel ısı haritaları (bozulma, ağırlık, kazanç, ρ, CLAHE a) (Matplotlib)."""
+"""Görselleştirme: önce/sonra ve bölgesel ısı haritaları (bozulma, ağırlık, kazanç, ρ, CLAHE a,
+işlem maskesi, keskinleştirme) (Matplotlib)."""
 import matplotlib
 
 matplotlib.use("Agg")
@@ -24,20 +25,23 @@ def _grid_overlay(ax, img: np.ndarray, values: np.ndarray, title: str, vmin=0.0,
 
 def report_figure(original: np.ndarray, res: EnhanceResult, path=None):
     """Rapor görseli (2 satır):
-    üst: orijinal | sonuç | bozulma skoru s | ağırlık w
-    alt: kırmızı kazancı | doğal renk koruma ρ | CLAHE miktarı a | kırmızı üst sınırı
+    üst: orijinal | sonuç | bozulma skoru s | ağırlık w | işlem maskesi
+    alt: kırmızı kazancı | doğal renk koruma ρ | CLAHE miktarı a | kırmızı üst sınırı | keskinleştirme
     """
-    fig, axes = plt.subplots(2, 4, figsize=(20, 8))
+    fig, axes = plt.subplots(2, 5, figsize=(25, 8))
     ax = axes.ravel()
+    title = "Sonuç" + (f"  (sis giderme {res.dehaze:.2f}, pus {res.haze:.2f})" if res.dehaze is not None else "")
     ax[0].imshow(np.clip(original, 0, 1)); ax[0].set_title("Orijinal", fontsize=9); ax[0].axis("off")
-    ax[1].imshow(np.clip(res.output, 0, 1)); ax[1].set_title("Sonuç", fontsize=9); ax[1].axis("off")
+    ax[1].imshow(np.clip(res.output, 0, 1)); ax[1].set_title(title, fontsize=9); ax[1].axis("off")
     c = res.correction
     _grid_overlay(ax[2], original, c.score, "Bozulma skoru s")
     _grid_overlay(ax[3], original, c.weight, "Ağırlık w")
-    _grid_overlay(ax[4], original, c.gains[..., 0], "Kırmızı kazancı", vmin=1.0, vmax=2.5, cmap="Reds")
-    panels = [(ax[5], c.protect, "Doğal renk koruma ρ", 0.0, 1.0, "viridis"),
-              (ax[6], res.clahe_amount, "CLAHE miktarı a", 0.0, 1.0, "Blues"),
-              (ax[7], c.red_cap, "Kırmızı üst sınırı (dinamik)", 1.0, 2.5, "Oranges")]
+    _grid_overlay(ax[5], original, c.gains[..., 0], "Kırmızı kazancı", vmin=1.0, vmax=2.5, cmap="Reds")
+    panels = [(ax[4], res.keep, "İşlem maskesi (0 = orijinal korundu)", 0.0, 1.0, "Greens"),
+              (ax[6], c.protect, "Doğal renk koruma ρ", 0.0, 1.0, "viridis"),
+              (ax[7], res.clahe_amount, "CLAHE miktarı a", 0.0, 1.0, "Blues"),
+              (ax[8], c.red_cap, "Kırmızı üst sınırı (dinamik)", 1.0, 2.5, "Oranges"),
+              (ax[9], res.sharpen, "Keskinleştirme miktarı", 0.0, 0.3, "Purples")]
     for axis, values, title, vmin, vmax, cmap in panels:
         if values is None or np.ndim(values) != 2:
             axis.set_title(title + "\n(kapalı)", fontsize=9)

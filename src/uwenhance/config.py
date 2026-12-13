@@ -44,8 +44,20 @@ class Params:
     # 6c. Sis perdesini kaldırma (web sitesi için; deneylerde varsayılan kapalı)
     dehaze_lo: float = 1.0             # her kanalın en karanlık %1'i "perde" sayılır
     dehaze_hi: float = 99.5            # en parlak %0,5 beyaza yayılır
-    dehaze_strength: float = 1.0       # 1 = tam etki, 0 = hiç
+    dehaze_strength: float = 1.0       # 1 = tam etki, 0 = hiç (uyarlanır modda: EN BÜYÜK şiddet)
     dehaze_color_boost: float = 1.3    # sis giderme rengi en fazla 1,3 kat canlandırır
+
+    # 6c. Uyarlanır sis giderme: şiddet fotoğrafın ne kadar puslu olduğuna göre seçilir
+    #   pus oranı h = perde / en parlak düzey (p99)     (0 = hiç perde yok, 1 = her yer perde)
+    #   şiddet = dehaze_min + (dehaze_strength - dehaze_min) · smoothstep(haze_h0, haze_h1, h)
+    #   Parlaklık aralığı (p99 - p1) çok darsa (düz gri, tek renk) güvenilir siyah/beyaz noktası
+    #   bulunamaz; şiddet range_r0 → range_r1 arasında sıfıra iner.
+    dehaze_adaptive: bool = True
+    dehaze_min: float = 0.10           # zaten net bir fotoğrafa uygulanacak en küçük şiddet
+    haze_h0: float = 0.10              # pus oranı bunun altında: "net"
+    haze_h1: float = 0.50              # bunun üstünde: "yoğun puslu" (en büyük şiddet)
+    range_r0: float = 0.03             # parlaklık aralığı bunun altında: sis giderme hiç yok
+    range_r1: float = 0.10             # bunun üstünde: aralık güvenilir
 
     # 7. Destekleyici iyileştirme
     clahe_clip: float = 1.0
@@ -61,8 +73,20 @@ class Params:
     noise_lo: float = 0.35             # gürültü / kontrast oranı bunun üstündeyse fren başlar
     noise_hi: float = 0.80             # bunun üstünde en güçlü fren
     denoise: bool = False
-    sharpen_amount: float = 0.2
+    sharpen_amount: float = 0.2        # uyarlanır modda: EN BÜYÜK keskinleştirme (dokulu, temiz yer)
     sharpen_sigma: float = 1.0
+
+    # 8. İyi bölgeleri koruma (son aşama): her bölgenin "işlem ihtiyacı" ORİJİNAL fotoğraftan ölçülür
+    #   ihtiyaç = max(renk ağırlığı w, parlaklık ihtiyacı, kontrast ihtiyacı (keep_contrast_lo/hi))
+    #   maske   = smoothstep(0, keep_t1, ihtiyaç)      (0 = orijinali koru, 1 = sonucu kullan)
+    #   son     = (1 - maske) · orijinal + maske · sonuç
+    # keep_t1 küçük tutulur: yalnızca ihtiyacı neredeyse SIFIR olan bölgeler korunur;
+    # böylece w zaten kazançta kullanıldığı için iki kez sayılmaz.
+    keep_t1: float = 0.25
+    # Maskedeki kontrast ihtiyacı CLAHE'ninkinden daha "sabırlı": yalnızca gerçekten düz/soluk bölge
+    # (std(L) < 0,03 tam ihtiyaç, > 0,08 ihtiyaç yok) işlem ister. Doğal bir bölgenin std'si ≈ 0,10'dur.
+    keep_contrast_lo: float = 0.03
+    keep_contrast_hi: float = 0.08
 
     # 4b. Global harmanlama (2. ayar turu)
     # Bozulma skoru s kareler arasında az değişiyorsa (her yer aynı bozuk ya da her yer iyi)
@@ -82,12 +106,26 @@ class Params:
     use_dynamic_red: bool = True       # False → kırmızıya sabit sınır (ablasyon: "sabit_kirmizi")
     use_color_protect: bool = True     # False → doğal renk koruma yok (ablasyon: "korumasiz")
     use_adaptive_clahe: bool = True    # False → her yere aynı CLAHE (ablasyon: "sabit_clahe")
+    use_clahe: bool = True             # False → YALNIZCA CLAHE kapalı (keskinleştirme açık; "clahesiz")
+    use_adaptive_sharpen: bool = True  # False → her yere aynı keskinleştirme ("sabit_keskin")
+    use_final_red_cap: bool = True     # False → kırmızı sınırı yalnızca bölgede ("son_sinirsiz")
+    use_keep_mask: bool = True         # False → iyi bölge koruma maskesi yok ("maskesiz")
+    gamma_mode: str = "kanal"          # "kanal": her kanala ayrı γ (eski) / "parlaklik": renk oranı korunur
+    force_global: bool = False         # True → β = 0'a zorlanır (karşılaştırma: "global_adaptif")
+
+    def to_visual(self) -> "Params":
+        """Bu ayarların 'görsel mod' hâli: kırmızı freni + su haritası, sis giderme, hafif kontrast.
+
+        Deneyde seçilen ayarların üstüne yalnızca görsel mod anahtarları eklenir; böylece web
+        sitesinde gösterilen yöntem ile deneyde ölçülen "gorsel_mod" sütunu aynı yöntemdir.
+        """
+        return self.with_(use_dehaze=True, use_red_guard=True, dehaze_strength=0.8, dehaze_hi=99.8,
+                          clahe_clip=1.5, sharpen_amount=0.25)
 
     @classmethod
     def visual(cls) -> "Params":
-        """Web sitesi için 'göze hoş gelen' ayarlar: kırmızı freni + su haritası, sis giderme, hafif kontrast."""
-        return cls(use_dehaze=True, use_red_guard=True, dehaze_strength=0.8, dehaze_hi=99.8,
-                   clahe_clip=1.5, sharpen_amount=0.25)
+        """Varsayılan ayarların görsel mod hâli (web sitesi)."""
+        return cls().to_visual()
 
     def with_(self, **changes) -> "Params":
         """Bazı alanları değiştirilmiş yeni bir kopya döndürür."""

@@ -34,9 +34,14 @@ def global_coefficients(img: np.ndarray, p: Params) -> np.ndarray:
     return channel_gains(mean_rgb, np.float32(1.0), p).astype(np.float32)
 
 
-def blend_toward_global(img: np.ndarray, corr: Correction, p: Params) -> tuple[Correction, float]:
-    """Bölgesel katsayıları yayılıma göre global katsayılarla harmanlar. (yeni düzeltme, β) döndürür."""
-    beta = float(smoothstep(p.blend_s0, p.blend_s1, score_spread(corr.score)))
+def blend_toward_global(img: np.ndarray, corr: Correction, p: Params,
+                        beta: float | None = None) -> tuple[Correction, float]:
+    """Bölgesel katsayıları yayılıma göre global katsayılarla harmanlar. (yeni düzeltme, β) döndürür.
+
+    beta verilirse yayılıma bakılmaz, o kullanılır (ör. karşılaştırma için β = 0: tamamen global).
+    """
+    if beta is None:
+        beta = float(smoothstep(p.blend_s0, p.blend_s1, score_spread(corr.score)))
     g_global = global_coefficients(img, p)                       # (3,)
     gains = beta * corr.gains + (1.0 - beta) * g_global          # (rows, cols, 3)
     gamma = beta * corr.gamma + (1.0 - beta) * 1.0               # (rows, cols)

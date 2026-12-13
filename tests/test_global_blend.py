@@ -18,7 +18,9 @@ def test_her_yeri_ayni_bozuk_fotograf_global_ile_ayni_olur():
     res = enhance(img, P)
     assert res.beta == pytest.approx(0.0)
     np.testing.assert_allclose(res.corrected, global_gray_world(img, P, with_clahe=False), atol=2 / 255)
-    sabit = enhance(img, P.with_(use_adaptive_clahe=False))
+    # Görüntüye bağlı ek adımlar (adaptif CLAHE, adaptif keskinleştirme, koruma maskesi) kapalıyken
+    # son görüntü de karşılaştırma yöntemiyle aynı olmalı.
+    sabit = enhance(img, P.with_(use_adaptive_clahe=False, use_adaptive_sharpen=False, use_keep_mask=False))
     np.testing.assert_allclose(sabit.output, global_gray_world(img, P), atol=2 / 255)
 
 

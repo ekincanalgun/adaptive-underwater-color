@@ -3,6 +3,7 @@
 6a. protect_highlights  : çok parlak yerlerde (köpük, gökyüzü, güneş) yeşil/maviyi AZALTMAYI kapatır.
 6b. limit_red_overshoot : düzeltmenin eklediği kırmızının taşmasını (pembeleşme) frenler.
 6c. remove_veil         : renksiz sis perdesini kaldırır, ama koyu yerlerde rengi patlatmaz.
+    haze_strength       : sis gidermenin ŞİDDETİNİ fotoğrafın ne kadar puslu olduğuna göre seçer.
 
 Neden ayrı adımlar? Bölge kuralı (4. adım) bir karedeki ORTALAMA renge bakar. Aynı karede
 ortalamadan daha kırmızımsı pikseller de vardır (yüzeye yakın parlak su, gümüş balık).
@@ -20,6 +21,36 @@ def _smooth01(x: np.ndarray, a: float, b: float) -> np.ndarray:
     return t * t * (3.0 - 2.0 * t)
 
 
+def _sample(img: np.ndarray) -> np.ndarray:
+    """Büyük fotoğrafta yüzdelikler seyrek bir örnekten hesaplanır (hız); 640 px'te tüm pikseller."""
+    step = max(1, int(np.ceil(max(img.shape[:2]) / 640)))
+    return img[::step, ::step]
+
+
+def haze_strength(img: np.ndarray, s_min: float, s_max: float, h0: float, h1: float,
+                  r0: float, r1: float, lo: float = 1.0) -> tuple[float, float, float]:
+    """Uyarlanır sis giderme şiddeti. (şiddet, pus oranı h, parlaklık aralığı) döndürür.
+
+    Benzetme: gözlüğü ne kadar sileceğimize, camın ne kadar buğulu olduğuna bakarak karar veririz.
+        perde v   = kanalların en karanlık %lo değerlerinin en küçüğü (remove_veil ile aynı)
+        pus oranı = v / p99(parlaklık)     → en parlak yerin ne kadarı "perde"?
+        aralık    = p99 - p1               → fotoğrafta gerçek bir siyah-beyaz farkı var mı?
+        şiddet    = [s_min + (s_max - s_min) · smoothstep(h0, h1, h)] · smoothstep(r0, r1, aralık)
+    Varsayılanlarla (s_min 0,10, s_max 0,80, h0 0,10, h1 0,50):
+        net (h ≈ 0,05)          → 0,10        hafif puslu (h ≈ 0,25) → ≈ 0,33
+        orta puslu (h ≈ 0,35)   → ≈ 0,58      yoğun puslu (h ≥ 0,50) → 0,80
+        düz gri (aralık ≈ 0)    → 0 (dokunma)
+    """
+    sample = _sample(img)
+    lum = sample @ LUMA
+    p1, p99 = np.percentile(lum, [1, 99])
+    veil = float(np.percentile(sample.reshape(-1, 3), lo, axis=0).min())
+    h = veil / max(float(p99), 1e-3)
+    dyn = float(p99 - p1)
+    s = (s_min + (s_max - s_min) * float(_smooth01(np.float32(h), h0, h1))) * float(_smooth01(np.float32(dyn), r0, r1))
+    return s, h, dyn
+
+
 def remove_veil(img: np.ndarray, lo: float = 1.0, hi: float = 99.5, strength: float = 1.0,
                 max_color_boost: float = 1.3) -> np.ndarray:
     """RGB 0-1 görüntüden renksiz sis perdesini kaldırır.
@@ -32,9 +63,16 @@ def remove_veil(img: np.ndarray, lo: float = 1.0, hi: float = 99.5, strength: fl
          patlatıyordu (koyu mor dip, kırmızı lekeler); bu sınır onu önler.
       4. Sonucu orijinalle 'strength' oranında karıştır (1 = tam etki).
     Gri bir piksel gri kalır: perde üç kanalda eşit olduğu için renk dengesi değişmez.
+
+    Güvenlik: parlaklık aralığı (p99 - p1) 0,05'ten darsa (düz gri duvar, tek renk) güvenilir bir
+    siyah/beyaz noktası yoktur; "perde" diye fotoğrafın kendisi çıkarılır ve her şey kararır
+    (0,45 gri → 0,09). Bu durumda görüntüye dokunulmaz.
     """
-    step = max(1, int(np.ceil(max(img.shape[:2]) / 640)))      # büyük fotoğrafta yüzdelikler
-    sample = img[::step, ::step]                                # seyrek örnekten hesaplanır (hız)
+    sample = _sample(img)
+    lum_s = sample @ LUMA
+    p1, p99 = np.percentile(lum_s, [1, 99])
+    if strength <= 0 or p99 - p1 < 0.05:
+        return img.astype(np.float32, copy=True)
     black = np.percentile(sample.reshape(-1, 3), lo, axis=0)
     veil = float(black.min())
     white = float(np.percentile((sample - veil).max(axis=-1), hi))

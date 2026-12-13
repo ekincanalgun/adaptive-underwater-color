@@ -35,6 +35,11 @@ def main() -> None:
     c = res.correction
     print(f"Bozulma skoru  ort {c.score.mean():.2f}  min {c.score.min():.2f}  max {c.score.max():.2f}")
     print(f"Dokunulmayan bölge (w=0): {(c.weight == 0).sum()} / {c.weight.size}")
+    if res.keep is not None:
+        print(f"Korunan bölge (işlem maskesi < 0,5): {(res.keep < 0.5).sum()} / {res.keep.size}")
+    print(f"Harmanlama β: {res.beta:.2f}")
+    if res.dehaze is not None:
+        print(f"Sis giderme şiddeti: {res.dehaze:.2f} (pus oranı {res.haze:.2f})")
 
     if args.report:
         from uwenhance.viz import report_figure

@@ -5,6 +5,25 @@ Tam çözünürlük: ANALİZ (bölgeler, kural, CLAHE miktarı) her zaman uzun k
 düzeltme ORİJİNAL fotoğrafa uygulanır. Bunu bir terziye benzetebiliriz: ölçü küçük bir
 kalıp üzerinde alınır, kumaş gerçek boyutunda kesilir. Böylece detay kaybolmaz.
 Fotoğraf zaten 640 px veya daha küçükse (deneylerde olduğu gibi) iki kopya aynıdır.
+
+Adımlar:
+    1    okuma ve analiz kopyası
+    2-3  8x8 bölge, bölge ortalamaları
+    4    kural: renk koruma, bozulma skoru, ağırlık, kazanç (dinamik kırmızı sınırı), gamma
+    4b   global harmanlama (β)
+    5    yumuşatma ve piksel haritaları
+    5b   kırmızı sınırını büyütülmüş haritada YENİDEN uygulama
+         (komşu ortalaması ve harmanlama, bölgede konan sınırı aşabiliyordu)
+    6a   parlak yerleri koruma (görsel mod)
+    6    düzeltmeyi uygulama (gamma: kanal ya da parlaklık yolu)
+    6b   kırmızı taşmasını frenleme (görsel mod)
+    6c   uyarlanır sis giderme (görsel mod)
+    7    CLAHE (uyarlanır), keskinleştirme (uyarlanır)
+    8    iyi bölgeleri koruma maskesi m (0 = orijinali koru, 1 = işle). Bölgesel işlemlerin hepsi
+         m ile sınırlanır: renk/gamma sonucu (1-m)·orijinal + m·düzeltilmiş olur, CLAHE ve
+         keskinleştirme miktarları m ile çarpılır. Sis giderme ise fotoğrafın tamamına aynı şiddette
+         uygulanan TEK bir karardır (şiddeti pusa göre); maskeden sonra gelir, böylece korunan ve
+         işlenen bölgeler arasında "yama" görüntüsü oluşmaz.
 """
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,14 +32,14 @@ import cv2
 import numpy as np
 
 from .config import Params
-from .contrast import clahe_amount_grid
+from .contrast import clahe_amount, noise_share, region_contrast_stats
 from .correction import apply_correction
-from .dehaze import limit_red_overshoot, protect_highlights, remove_veil, water_map
+from .dehaze import haze_strength, limit_red_overshoot, protect_highlights, remove_veil, water_map
 from .global_blend import blend_toward_global
 from .image_io import read_image, resize_max_side
 from .postprocess import postprocess
-from .regions import RegionStats, analyze_regions
-from .rule import Correction, compute_correction
+from .regions import LUMA, RegionStats, analyze_regions, split_regions
+from .rule import Correction, compute_correction, smoothstep
 from .smoothing import blocky, coefficient_maps, neighbor_average, upsample
 
 
@@ -34,6 +53,10 @@ class EnhanceResult:
     gamma_map: np.ndarray     # (H, W)    piksel başına gamma
     beta: float = 1.0         # harmanlama oranı: 0 = tamamen global, 1 = tamamen bölgesel
     clahe_amount: np.ndarray | None = None   # (rows, cols) bölge başına CLAHE miktarı a
+    keep: np.ndarray | None = None           # (rows, cols) işlem maskesi: 0 = orijinal korundu, 1 = işlendi
+    sharpen: np.ndarray | None = None        # (rows, cols) bölge başına ortalama keskinleştirme
+    dehaze: float | None = None              # kullanılan sis giderme şiddeti (görsel mod)
+    haze: float | None = None                # ölçülen pus oranı h (görsel mod)
 
 
 def grid_to_map(grid: np.ndarray, height: int, width: int, kernel: int, smooth: bool) -> np.ndarray:
@@ -41,6 +64,45 @@ def grid_to_map(grid: np.ndarray, height: int, width: int, kernel: int, smooth: 
     if smooth:
         return upsample(neighbor_average(grid, kernel), height, width)
     return blocky(grid, height, width)
+
+
+def region_means(values: np.ndarray, rows: int, cols: int) -> np.ndarray:
+    """(H, W) bir haritanın bölge ortalamaları (rows, cols)."""
+    slices = split_regions(values.shape, rows, cols)
+    return np.array([[values[ys, xs].mean() for ys, xs in row] for row in slices], dtype=np.float32)
+
+
+def final_red_cap(corr: Correction, beta: float, p: Params, h: int, w: int) -> np.ndarray | None:
+    """5b: piksel boyutunda kırmızı kazanç sınırı haritası (H, W) ya da None.
+
+    Bölgedeki dinamik sınır, harmanlamayla aynı oranda global sınıra (red_gain_range[1]) karışır;
+    böylece β = 0'da (tamamen global) sınır global yöntemin sınırıyla aynıdır ve sonuç değişmez.
+    Sınır haritası komşu ortalaması OLMADAN, yalnızca bilineer büyütülür: her bölgenin merkezinde
+    tam kendi sınırı geçerlidir.
+    """
+    if corr.red_cap is None or not p.use_final_red_cap:
+        return None
+    cap = beta * corr.red_cap + (1.0 - beta) * p.red_gain_range[1]
+    cap = np.maximum(cap, p.red_gain_range[0]).astype(np.float32)
+    return grid_to_map(cap, h, w, 1, p.use_smoothing)
+
+
+def keep_grid(stats: RegionStats, small: np.ndarray, corr: Correction, p: Params) -> np.ndarray:
+    """8: bölge başına işlem maskesi (0 = orijinali koru, 1 = sonucu kullan).
+
+    İhtiyaç ORİJİNAL fotoğraftan ölçülür (her yöntem için aynı karar):
+        renk ihtiyacı      = w (4. adımdaki ağırlık)
+        parlaklık ihtiyacı = smoothstep(lum_t0, lum_t1, |L - hedef|)
+        kontrast ihtiyacı  = 1 - smoothstep(keep_contrast_lo, keep_contrast_hi, std(L))
+        ihtiyaç            = en büyüğü (biri bile "gerek var" diyorsa bölge işlenir)
+        maske              = smoothstep(0, keep_t1, ihtiyaç)
+    """
+    lum = stats.mean_rgb @ LUMA
+    bright_need = smoothstep(p.lum_t0, p.lum_t1, np.abs(lum - p.target_luminance))
+    contrast, _, _ = region_contrast_stats(small, p.grid_rows, p.grid_cols)
+    flat_need = 1.0 - smoothstep(p.keep_contrast_lo, p.keep_contrast_hi, contrast)
+    need = np.maximum.reduce([corr.weight, bright_need, flat_need])
+    return smoothstep(0.0, p.keep_t1, need).astype(np.float32)
 
 
 def enhance(img: np.ndarray, p: Params = Params()) -> EnhanceResult:
@@ -55,34 +117,68 @@ def enhance(img: np.ndarray, p: Params = Params()) -> EnhanceResult:
     stats = analyze_regions(small, p.grid_rows, p.grid_cols, p.trim_percent)      # 2-3
     corr = compute_correction(stats.mean_rgb, p)                                   # 4 (+ renk koruma, dinamik sınır)
     beta = 1.0
-    if p.use_global_blend:
+    if p.force_global:
+        corr, beta = blend_toward_global(small, corr, p, beta=0.0)                 # 4b (karşılaştırma)
+    elif p.use_global_blend:
         corr, beta = blend_toward_global(small, corr, p)                           # 4b
+    keep = mask = None
+    if p.use_keep_mask:                                                            # 8 (karar orijinalden)
+        keep = keep_grid(stats, small, corr, p)
+        mask = grid_to_map(keep, h, w, p.smooth_kernel, p.use_smoothing)
     gain_map, gamma_map = coefficient_maps(corr.gains, corr.gamma, h, w,           # 5 (doğrudan tam boyuta)
                                            p.smooth_kernel, p.use_smoothing)
+    cap_map = final_red_cap(corr, beta, p, h, w)
+    if cap_map is not None:
+        gain_map[..., 0] = np.minimum(gain_map[..., 0], cap_map)                   # 5b
     if p.use_dehaze:  # görsel mod: parlak yerler pembeleşmesin
         gain_map = protect_highlights(img, gain_map)                               # 6a
-    corrected = apply_correction(img, gain_map, gamma_map)                         # 6
-    if p.use_red_guard:  # görsel mod: eklenen kırmızı taşmasın
+    corrected = apply_correction(img, gain_map, gamma_map, p.gamma_mode)           # 6
+
+    water = None
+    if p.use_red_guard or (p.use_postprocess and p.use_adaptive_sharpen):
         water = water_map(small)
         if water.shape != (h, w):
             water = cv2.resize(water, (w, h), interpolation=cv2.INTER_LINEAR)
+    if p.use_red_guard:  # görsel mod: eklenen kırmızı taşmasın
         corrected = limit_red_overshoot(corrected, img, water,
                                         p.red_q_dark, p.red_q_bright)              # 6b
-    if p.use_dehaze:     # görsel mod: renksiz sis perdesi
-        corrected = remove_veil(corrected, p.dehaze_lo, p.dehaze_hi, p.dehaze_strength,
+    if mask is not None:  # 8: ihtiyacı olmayan bölgede renk/parlaklık düzeltmesi geri alınır
+        corrected = ((1.0 - mask[..., None]) * img + mask[..., None] * corrected).astype(np.float32)
+    dehaze_s = haze = None
+    if p.use_dehaze:     # görsel mod: renksiz sis perdesi, şiddeti pusa göre
+        if p.dehaze_adaptive:
+            dehaze_s, haze, _ = haze_strength(corrected, p.dehaze_min, p.dehaze_strength,
+                                              p.haze_h0, p.haze_h1, p.range_r0, p.range_r1, p.dehaze_lo)
+        else:
+            dehaze_s = p.dehaze_strength
+        corrected = remove_veil(corrected, p.dehaze_lo, p.dehaze_hi, dehaze_s,
                                 p.dehaze_color_boost)                              # 6c
 
-    amount_grid = None
+    amount_grid = sharpen_grid = None
     if not p.use_postprocess:
         output = corrected
-    elif p.use_adaptive_clahe:
-        small_corr = corrected if corrected.shape == small.shape else resize_max_side(corrected, p.max_side)
-        amount_grid = clahe_amount_grid(small_corr, p)                             # 7a (bizim kural)
-        amount_map = grid_to_map(amount_grid, h, w, p.smooth_kernel, p.use_smoothing)
-        output = postprocess(corrected, p, amount_map, scale)                      # 7
     else:
-        output = postprocess(corrected, p, None, scale)                            # 7 (her yere aynı)
-    return EnhanceResult(output, corrected, stats, corr, gain_map, gamma_map, beta, amount_grid)
+        small_corr = corrected if corrected.shape == small.shape else resize_max_side(corrected, p.max_side)
+        contrast, bright, noise = region_contrast_stats(small_corr, p.grid_rows, p.grid_cols)
+        amount_map = None
+        if p.use_clahe and p.use_adaptive_clahe:
+            amount_grid = clahe_amount(contrast, bright, noise, p)                 # 7a (bizim kural)
+            if keep is not None:
+                amount_grid = amount_grid * keep
+            amount_map = grid_to_map(amount_grid, h, w, p.smooth_kernel, p.use_smoothing)
+        elif p.use_clahe and mask is not None:
+            amount_map = mask                                                      # sabit CLAHE, ama yalnızca gereken yerde
+        sharpen_map = None
+        if p.use_adaptive_sharpen:                                                 # 7b (bizim kural)
+            clean = 1.0 - grid_to_map(noise_share(contrast, noise, p), h, w, p.smooth_kernel, p.use_smoothing)
+            sharpen_map = (p.sharpen_amount * (1.0 - water) * clean).astype(np.float32)
+        if mask is not None:
+            sharpen_map = (p.sharpen_amount if sharpen_map is None else sharpen_map) * mask
+        if sharpen_map is not None:
+            sharpen_grid = region_means(sharpen_map, p.grid_rows, p.grid_cols)
+        output = postprocess(corrected, p, amount_map, scale, sharpen_map)         # 7
+    return EnhanceResult(output, corrected, stats, corr, gain_map, gamma_map, beta, amount_grid,
+                         keep, sharpen_grid, dehaze_s, haze)
 
 
 def enhance_file(path: str | Path, p: Params = Params(),

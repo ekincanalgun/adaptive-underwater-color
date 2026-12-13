@@ -6,8 +6,19 @@ Tüm fonksiyonlar RGB, float, 0-1 aralığındaki görüntülerle çalışır
 - PSNR  (referanslı):  sonuç, referansa piksel piksel ne kadar yakın? Birim dB, büyük = iyi.
 - SSIM  (referanslı):  parlaklık, kontrast ve doku yapısı ne kadar benzer? 0-1, 1 = aynı.
 - UCIQE (referanssız): renk çeşitliliği + parlaklık kontrastı + doygunluk. Büyük = canlı.
+
+Gereksinim analizindeki ek ölçütler (referanssız):
+- Bölgesel renk tutarlılığı: 64 bölgenin renk kayması (c) ne kadar farklı? std(c), küçük = tutarlı.
+- Kırpılma oranı: en az bir kanalı tam 0 ya da tam 1 olan piksellerin yüzdesi.
+- Yeni kırpılma oranı: orijinalde kırpılmamışken sonuçta kırpılan piksellerin yüzdesi
+  (fotoğrafta zaten var olan siyah/beyaz yerler yöntemin hatası sayılmaz).
+- İyi bölge değişimi (iyi_mae): orijinalde bozulma skoru düşük (s < 0,10) bölgelerde
+  ortalama mutlak piksel değişimi (0-255). "İyi yerlere dokunmuyoruz" iddiasının doğrudan ölçüsü.
 """
 import numpy as np
+
+from .regions import analyze_regions, split_regions
+from .rule import distortion_score
 
 EPS = 1e-12
 
@@ -153,11 +164,73 @@ def uciqe(img: np.ndarray) -> float:
     return float(c1 * p["sigma_c"] + c2 * p["con_l"] + c3 * p["mu_s"])
 
 
+# ----------------------------------------------------------------------------- ek ölçütler
+CLIP_TOL = 0.5 / 255.0   # 8 bitlik bir görüntüde 0 ya da 255 olan değerler
+
+
+def regional_consistency(img: np.ndarray, rows: int = 8, cols: int = 8) -> float:
+    """Bölgeler arası renk kayması farkı: std(c) (c = std(R,G,B) / ort(R,G,B), her bölge için).
+
+    Küçük = bölgeler birbirine benzer biçimde dengelenmiş. Dikkat: fotoğrafta doğal olarak farklı
+    renkli nesneler (kırmızı mercan, sarı balık) de bu sayıyı büyütür; tek başına başarı ölçütü değildir.
+    """
+    stats = analyze_regions(img, rows, cols, trim_percent=1.0)
+    _, color_cast, _ = distortion_score(stats.mean_rgb)
+    return float(np.std(color_cast))
+
+
+def clipped_mask(img: np.ndarray) -> np.ndarray:
+    """En az bir kanalı tam siyah (0) ya da tam beyaz (1) olan pikseller (H, W)."""
+    return np.any((img <= CLIP_TOL) | (img >= 1.0 - CLIP_TOL), axis=-1)
+
+
+def clipping_ratio(img: np.ndarray) -> float:
+    """Kırpılmış piksellerin yüzdesi (0-100)."""
+    return float(np.mean(clipped_mask(img)) * 100.0)
+
+
+def new_clipping_ratio(original: np.ndarray, output: np.ndarray) -> float:
+    """Orijinalde kırpılmamışken sonuçta kırpılan piksellerin yüzdesi (0-100)."""
+    return float(np.mean(clipped_mask(output) & ~clipped_mask(original)) * 100.0)
+
+
+def good_region_mask(original: np.ndarray, rows: int = 8, cols: int = 8, t0: float = 0.10) -> np.ndarray:
+    """Orijinalde bozulma skoru t0'ın altında olan bölgelerin pikselleri (H, W), True = iyi bölge.
+
+    Her yöntem için AYNI orijinalden belirlenir; böylece yöntemler aynı pikseller üzerinde karşılaştırılır.
+    """
+    stats = analyze_regions(original, rows, cols, trim_percent=1.0)
+    _, _, score = distortion_score(stats.mean_rgb)
+    mask = np.zeros(original.shape[:2], dtype=bool)
+    for i, row in enumerate(split_regions(original.shape, rows, cols)):
+        for j, (ys, xs) in enumerate(row):
+            mask[ys, xs] = score[i, j] < t0
+    return mask
+
+
+def good_region_mae(original: np.ndarray, output: np.ndarray, mask: np.ndarray | None = None) -> float:
+    """İyi bölgelerde ortalama mutlak değişim (0-255). İyi bölge yoksa NaN."""
+    mask = good_region_mask(original) if mask is None else mask
+    if not mask.any():
+        return float("nan")
+    return float(np.abs(output - original)[mask].mean() * 255.0)
+
+
 # ----------------------------------------------------------------------------- hepsi bir arada
-def evaluate(output: np.ndarray, reference: np.ndarray | None = None) -> dict[str, float]:
-    """Bir sonuç görüntüsü için bütün puanlar. Referans yoksa yalnızca UCIQE."""
+def evaluate(output: np.ndarray, reference: np.ndarray | None = None,
+             original: np.ndarray | None = None) -> dict[str, float]:
+    """Bir sonuç görüntüsü için bütün puanlar.
+
+    Her zaman UCIQE; referans varsa PSNR ve SSIM; orijinal (ham fotoğraf) verilirse
+    bölgesel tutarlılık, kırpılma, yeni kırpılma ve iyi bölge değişimi de hesaplanır.
+    """
     scores = {"uciqe": uciqe(output)}
     if reference is not None:
         scores["psnr"] = psnr(output, reference)
         scores["ssim"] = ssim(output, reference)
+    if original is not None:
+        scores["tutarlilik"] = regional_consistency(output)
+        scores["kirpilma"] = clipping_ratio(output)
+        scores["yeni_kirpilma"] = new_clipping_ratio(original, output)
+        scores["iyi_mae"] = good_region_mae(original, output)
     return scores
