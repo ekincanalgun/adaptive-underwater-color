@@ -3,9 +3,10 @@
 maxUploadSize = 200
 
 [theme]
+# Sade, "bilimsel dergi" görünümü. Ayrıntılar (yazı tipleri, çizgiler) app/streamlit_app.py'deki CSS'te.
 base = "light"
-primaryColor = "#0077b6"            # butonlar, kaydırıcılar (deniz mavisi)
-backgroundColor = "#f5f9fc"         # sayfa zemini (çok açık mavi-gri)
-secondaryBackgroundColor = "#e4f0f6" # yan panel ve kutular
-textColor = "#0b2537"               # yazılar (koyu lacivert)
+primaryColor = "#0f5c6e"             # düğmeler, kaydırıcılar: koyu deniz yeşili
+backgroundColor = "#f6f4ef"          # sayfa zemini: kâğıt rengi
+secondaryBackgroundColor = "#e4ecea" # yan panel ve kutular (açık deniz yeşili)
+textColor = "#1c1c1c"                # yazılar: siyaha yakın
 font = "sans serif"
