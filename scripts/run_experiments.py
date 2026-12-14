@@ -41,7 +41,8 @@ Yöntemler (iki aile):
       gorsel_sissiz (sis giderme yok), gorsel_sabit_sis (her fotoğrafa 0,4), gorsel_eski_pus
       (pus tahmini eski yoldan: kırmızı dahil), gorsel_fren_yok (kırmızı taşma freni yok),
       gorsel_maskesiz (koruma maskesi yok), gorsel_su_korumasiz (açık suda CLAHE azaltma ve
-      yumuşatma yok)
+      yumuşatma yok), gorsel_telafisiz (kırmızı kanal telafisi yok), gorsel_keskin_025 (eski
+      keskinleştirme 0,25)
   Ayar seçimi bir özelliği zaten kapattıysa (ör. maske "kapalı" seçildi) o özelliğin ablasyonu
   ana yöntemle AYNI ayara düşer. Bu satırlar özet tablosunda "not" sütununda işaretlenir:
   aradaki farkın sıfır çıkması özelliğin işe yaramadığını göstermez, özellik zaten kullanılmıyordur.
@@ -147,6 +148,8 @@ def make_methods(p: Params) -> dict:
         "gorsel_maskesiz":  ("Görsel mod, koruma maskesi yok",     ours(v.with_(use_keep_mask=False))),
         "gorsel_su_korumasiz": ("Görsel mod, açık su koruması yok (CLAHE + yumuşatma)",
                                 ours(v.with_(clahe_water_cut=0.0, denoise_water=0.0))),
+        "gorsel_telafisiz": ("Görsel mod, kırmızı kanal telafisi yok", ours(v.with_(use_red_comp=False))),
+        "gorsel_keskin_025": ("Görsel mod, eski keskinlik 0,25",      ours(v.with_(sharpen_amount=0.25))),
     }
 
 

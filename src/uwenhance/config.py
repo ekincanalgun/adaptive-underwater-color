@@ -85,6 +85,15 @@ class Params:
     lost_c0: float = 0.02
     lost_c1: float = 0.06
     lost_color_keep: float = 0.35
+    # 6e. Kırmızı kanal telafisi (yalnızca görsel mod; ayrıntı redcomp.py). Kırmızısı neredeyse hiç
+    #   olmayan yeşil/turkuaz fotoğraflarda kırmızı yeşilden tamamlanır (Ancuti ve ark. 2018).
+    #   R̄/Ḡ ≥ red_comp_r1 → dokunma, ≤ red_comp_r0 → tam telafi.
+    use_red_comp: bool = False
+    red_comp_r0: float = 0.10
+    red_comp_r1: float = 0.25
+    red_comp_tint: float = 0.25        # sonuçta kalan su rengi payı (0 = tamamen gri, 1 = telafisiz)
+    red_comp_sat: float = 1.25         # telafi sonrası renk canlılığı çarpanı
+    red_comp_bright: float = 1.08      # ortalama parlaklık hedefi = orijinal × bu
 
     # 7. Destekleyici iyileştirme
     clahe_clip: float = 1.0
@@ -147,8 +156,11 @@ class Params:
         Deneyde seçilen ayarların üstüne yalnızca görsel mod anahtarları eklenir; böylece web
         sitesinde gösterilen yöntem ile deneyde ölçülen "gorsel_mod" sütunu aynı yöntemdir.
         """
+        # sharpen_amount 0.25 → 0.10: 60 fotoğrafta yeni kırpılma %0,71 → %0,34, kırmızının sıfıra
+        # kırpıldığı pikseller yarıya indi; renk canlılığı (UCIQE) yalnızca 0,337 → 0,335.
         return self.with_(use_dehaze=True, use_red_guard=True, dehaze_strength=0.8, dehaze_hi=99.8,
-                          clahe_clip=1.5, sharpen_amount=0.25, clahe_water_cut=0.7, denoise_water=0.5)
+                          clahe_clip=1.5, sharpen_amount=0.10, clahe_water_cut=0.7, denoise_water=0.5,
+                          use_red_comp=True)
 
     @classmethod
     def visual(cls) -> "Params":

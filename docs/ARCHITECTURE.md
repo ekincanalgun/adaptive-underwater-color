@@ -28,6 +28,7 @@ Benzetme: bütün sınıfa aynı numara gözlük vermek yerine her öğrencinin 
 | 8 | **İşlem maskesi m.** Renk, parlaklık ve kontrast açısından az düzeltme isteyen bölgelerde m küçüktür: sonuç = (1 − m)·orijinal + m·düzeltilmiş. Karar orijinal fotoğraftan verilir. | `pipeline.py` |
 | 6c | Görsel mod: **uyarlanır sis giderme.** Pus, yeşil ve mavinin en karanlık değerinden ölçülür (kırmızı su altında zaten ≈ 0 olduğu için kullanılmaz); dokular keskinse pus tahmini azaltılır; fotoğrafın çoğu iyiyse şiddet ayrıca hafifletilir. Fotoğrafın tamamına aynı şiddette, maskeden sonra uygulanır (yama görüntüsü olmasın). | `dehaze.py` |
 | 6d | **Kaybolmuş kanal koruması** (her modda). Göl ya da yosunlu yeşil suda mavi neredeyse hiç kaydedilmez (ortanca ≈ 0). Kaybolan renk geri getirilemez; kırmızı + yeşil sarı-zeytin görünür. Bu durumda renkler parlaklığa doğru kısılır (renk payı 0,35). UIEB'deki 491 fotoğrafın hiçbirinde tetiklenmez. | `dehaze.py` |
+| 6e | Görsel mod: **bölgesel kırmızı kanal telafisi.** Kırmızısı neredeyse hiç kaydedilmemiş bölgelerde (bölgenin R̄/Ḡ oranı 0,25'in altında) kırmızı, yeşil kanaldan tamamlanır: R' = R + t·(Ḡ − R̄)·(1 − R)·G (Ancuti ve ark., IEEE TIP 2018). t ve eksik (Ḡ − R̄) bölge başına hesaplanır, komşularla yumuşatılır; kırmızımsı bölgeler (mercan, balık) telafi almaz. Telafili sonuç %25 su rengi kalacak şekilde telafisiz sonuçla karıştırılır, parlaklığı orijinale çekilir. Hiçbir bölge çok yeşil değilse sonuç birebir aynıdır. | `redcomp.py`, `pipeline.py` |
 | 7 | **Uyarlanır CLAHE** (yerel kontrast artırma): miktar bölgenin kontrast ihtiyacına, karanlığına ve gürültüsüne göre; maske ile çarpılır. **Uyarlanır keskinleştirme:** açık suda ve gürültülü yerde az. | `contrast.py`, `postprocess.py` |
 
 **Görsel modda açık su koruması (7. adıma ek):** düz, dokusuz su bölgelerinde (su haritası) CLAHE
@@ -52,8 +53,8 @@ tasarımdaki sırayı korur.
 `config.py` içindeki `Params` bütün eşikleri tutar.
 
 - **Sade mod** `Params()`: deneylerde PSNR/SSIM ile ölçülen ayarlar. Sis giderme ve kırmızı freni kapalı.
-- **Görsel mod** `p.to_visual()`: aynı ayarlar + sis giderme, kırmızı freni; CLAHE şiddeti 1,5 ve
-  keskinleştirme 0,25 olarak değiştirilir. Web sitesinde varsayılan budur.
+- **Görsel mod** `p.to_visual()`: aynı ayarlar + sis giderme, kırmızı freni, kırmızı kanal telafisi;
+  CLAHE şiddeti 1,5 ve keskinleştirme 0,10 olarak değiştirilir (0,25 yeni kırpılmayı iki katına çıkarıyordu). Web sitesinde varsayılan budur.
 
 Ayar akışı:
 
@@ -97,7 +98,7 @@ fotoğraf üzerinden hesaplandığını `n_renk_iyi` ve `n_tam_iyi` sütunların
    - Ablasyon (bir parça çıkarılır): harmansiz, agirliksiz, yumusatmasiz, clahesiz, sabit_clahe,
      sabit_kirmizi, son_sinirsiz, korumasiz, maskesiz, sabit_keskin, diger_gamma
    - Görsel mod ablasyonu: gorsel_sissiz, gorsel_sabit_sis, gorsel_eski_pus, gorsel_fren_yok,
-     gorsel_maskesiz
+     gorsel_maskesiz, gorsel_su_korumasiz, gorsel_telafisiz, gorsel_keskin_025
 4. Ana yöntemle aynı ayara düşen ya da aynı sonucu veren ablasyonlar tabloda `*` ile işaretlenir.
 
 ## Testler

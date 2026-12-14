@@ -276,6 +276,7 @@ def process(data: bytes, visual: bool, waterline: float | str | None = "otomatik
         "dehaze": res.dehaze,
         "haze": res.haze,
         "lost": res.lost,
+        "red_comp": res.red_comp,             # kırmızı telafisi alan bölge payı (görsel mod)
         "top_frac": res.top / img.shape[0],   # bölge haritası yalnızca su altı parçası için
         "found": found,                       # otomatik bulunan su yüzeyi (üstten oran) ya da None
         "new_clip": new_clipping_ratio(small_in, small_out),
@@ -385,7 +386,8 @@ HOW_STEPS = [
                       "Buna göre 0 ile 1 arasında bir puan alır."),
     ("Gerektiği kadar düzelt", "Bozuk karelerde kırmızı geri getirilir, iyi karelere dokunulmaz. "
                                "Kare sınırları yumuşatılır ki ek yeri görünmesin."),
-    ("Son rötuş", "Soluk yerlere bölgeye göre kontrast eklenir, sis perdesi pusa göre kaldırılır. "
+    ("Son rötuş", "Kırmızısı neredeyse hiç kalmamış bölgelerde kırmızı, yeşil kanaldan tamamlanır. "
+                  "Soluk yerlere bölgeye göre kontrast eklenir, sis perdesi pusa göre kaldırılır. "
                   "Az düzeltme isteyen bölgelere düşük düzeltme uygulanır."),
 ]
 
@@ -402,7 +404,8 @@ with st.sidebar:
                 '<div class="brand-sub">Bölgesel yöntem</div>', unsafe_allow_html=True)
     st.markdown('<div class="side-title">Ayarlar</div>', unsafe_allow_html=True)
     visual = st.toggle("Görsel mod (önerilir)", value=True,
-                       help="Açıkken sis perdesi kaldırılır, kırmızının pembeye taşması frenlenir. "
+                       help="Açıkken sis perdesi kaldırılır, kırmızının pembeye taşması frenlenir, kırmızısı "
+                            "neredeyse hiç olmayan yeşil/turkuaz bölgelerde kırmızı yeşilden tamamlanır. "
                             "Kapalıyken deneylerde ölçtüğümüz sade ayarlar kullanılır.")
     st.caption("Görsel mod göze en güzel sonucu verir. Sade mod, rapordaki PSNR/SSIM "
                "sonuçlarını üreten ayarlardır.")
@@ -505,6 +508,8 @@ except ValueError:
 
 section(2, "Sonuç")
 dehaze_pill = "sis giderme kapalı" if r["dehaze"] is None else f"sis giderme %{r['dehaze'] * 100:.0f}"
+if r.get("red_comp", 0) > 0.005:
+    dehaze_pill += f", kırmızı telafisi %{r['red_comp'] * 100:.0f}"
 st.markdown(f'<div class="result-head"><span class="file">{html_escape(name)}</span>'
             f'{r["size"]} piksel<span class="sep">/</span>{r["seconds"]:.1f} saniyede düzeltildi'
             f'<span class="sep">/</span>{"görsel mod" if visual else "sade mod"}, {dehaze_pill}</div>',

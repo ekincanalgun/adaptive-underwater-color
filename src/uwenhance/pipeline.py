@@ -38,6 +38,7 @@ import numpy as np
 
 from .config import Params
 from .contrast import clahe_amount, noise_share, region_contrast_stats
+from .redcomp import compensate_red, finish, red_comp_grids
 from .correction import apply_correction
 from .dehaze import (haze_strength, limit_red_overshoot, lost_channel_share, mute_colors, protect_highlights,
                      remove_veil, water_map)
@@ -66,6 +67,7 @@ class EnhanceResult:
     haze: float | None = None                # ölçülen pus oranı h (görsel mod)
     lost: float = 0.0                        # kaybolmuş kanal payı (0 = yok, 1 = yeşil/mavi tamamen boş)
     top: int = 0                             # yarı su üstü fotoğrafta su altı bölümünün başladığı satır
+    red_comp: float = 0.0                    # kırmızı telafisi alan bölge payı (ortalama t; 0 = uygulanmadı)
 
 
 def grid_to_map(grid: np.ndarray, height: int, width: int, kernel: int, smooth: bool) -> np.ndarray:
@@ -115,6 +117,28 @@ def keep_grid(stats: RegionStats, small: np.ndarray, corr: Correction, p: Params
 
 
 def enhance(img: np.ndarray, p: Params = Params()) -> EnhanceResult:
+    """Okunmuş bir RGB 0-1 görüntüyü iyileştirir; sonuç girdiyle aynı boyuttadır.
+
+    Görsel modda (use_red_comp) kırmızısı neredeyse hiç olmayan fotoğraflara önce kırmızı telafisi
+    uygulanır (redcomp.py). Bu fotoğraflarda yöntem iki kez çalışır: telafili ve telafisiz; sonuç
+    ikisinin karışımıdır. Diğer bütün fotoğraflarda sonuç telafi yokmuş gibi birebir aynıdır.
+    """
+    if not p.use_red_comp:
+        return _enhance_core(img, p)
+    base = p.with_(use_red_comp=False)
+    plain = _enhance_core(img, base)
+    t_grid, deficit_grid = red_comp_grids(resize_max_side(img, p.max_side), p.grid_rows, p.grid_cols,
+                                          p.red_comp_r0, p.red_comp_r1)
+    if float(t_grid.max()) <= 0.01:            # hiçbir bölgede kırmızı çok az değil: adımı atla
+        return plain
+    h, w = img.shape[:2]
+    t_map, deficit_map = upsample(t_grid, h, w), upsample(deficit_grid, h, w)
+    comp = _enhance_core(compensate_red(img, t_map, deficit_map), base)
+    out = finish(img, comp.output, plain.output, t_map, p.red_comp_tint, p.red_comp_sat, p.red_comp_bright)
+    return replace(comp, output=out, red_comp=float(t_grid.mean()))
+
+
+def _enhance_core(img: np.ndarray, p: Params = Params()) -> EnhanceResult:
     """Okunmuş bir RGB 0-1 görüntüyü iyileştirir; sonuç girdiyle aynı boyuttadır.
 
     Kullanıcı hiçbir ayar yapmaz; düzeltme miktarına görüntünün kendisi karar verir.
