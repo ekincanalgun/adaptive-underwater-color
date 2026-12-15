@@ -1,0 +1,59 @@
+Seçilen ayarlar
+  blend_s0=0.2, blend_s1=0.35
+  kırmızı sınırı: dinamik (karanlık 1.2, aydınlık 1.8)
+  doğal renk koruma: açık (d0=0.06, d1=0.18)
+  CLAHE: şiddet 2.0, adaptif, en büyük miktar 0.8
+  iyi bölge koruma maskesi: kapalı
+  gamma: her kanala ayrı
+
+Ayar seçimi ayrıntısı
+Ayarlar 6 ayar fotoğrafıyla seçiliyor (test fotoğrafları kullanılmıyor). Ölçüt: birleşik.
+
+1) Harmanlama eşikleri
+  s0=0.05 s1=0.20                      PSNR 18.03  SSIM 0.817  UCIQE 0.307  tutarl 0.124  yeniKrp 1.74  birleşik 0.505
+  s0=0.10 s1=0.25                      PSNR 18.06  SSIM 0.817  UCIQE 0.308  tutarl 0.125  yeniKrp 1.75  birleşik 0.491
+  s0=0.15 s1=0.30                      PSNR 18.22  SSIM 0.817  UCIQE 0.309  tutarl 0.128  yeniKrp 1.75  birleşik 0.598
+  s0=0.20 s1=0.35                      PSNR 18.30  SSIM 0.818  UCIQE 0.311  tutarl 0.131  yeniKrp 1.75  birleşik 0.648 ←
+  s0=0.25 s1=0.40                      PSNR 18.23  SSIM 0.818  UCIQE 0.313  tutarl 0.131  yeniKrp 1.83  birleşik 0.598
+  s0=0.30 s1=0.50                      PSNR 17.78  SSIM 0.815  UCIQE 0.321  tutarl 0.128  yeniKrp 2.00  birleşik 0.266
+  → seçilen: s0=0.20 s1=0.35
+
+2) Kırmızı kazanç sınırı
+  sabit (1,8)                          PSNR 18.26  SSIM 0.816  UCIQE 0.311  tutarl 0.131  yeniKrp 1.77  birleşik 0.250
+  dinamik: karanlık 1.2 / aydınlık 1.8 PSNR 18.36  SSIM 0.819  UCIQE 0.311  tutarl 0.131  yeniKrp 1.78  birleşik 0.537 ←
+  dinamik: karanlık 1.4 / aydınlık 1.8 PSNR 18.33  SSIM 0.818  UCIQE 0.311  tutarl 0.131  yeniKrp 1.78  birleşik 0.444
+  dinamik: karanlık 1.4 / aydınlık 2.0 PSNR 18.30  SSIM 0.818  UCIQE 0.311  tutarl 0.131  yeniKrp 1.75  birleşik 0.393
+  dinamik: karanlık 1.6 / aydınlık 2.0 PSNR 18.26  SSIM 0.817  UCIQE 0.311  tutarl 0.131  yeniKrp 1.74  birleşik 0.301
+  dinamik: karanlık 1.4 / aydınlık 2.2 PSNR 18.26  SSIM 0.818  UCIQE 0.311  tutarl 0.131  yeniKrp 1.74  birleşik 0.336
+  → seçilen: dinamik: karanlık 1.2 / aydınlık 1.8
+
+3) Doğal renk koruma
+  kapalı                               PSNR 18.30  SSIM 0.818  UCIQE 0.311  tutarl 0.132  yeniKrp 1.80  birleşik 0.225
+  açık: d0=0.04 d1=0.12                PSNR 18.32  SSIM 0.819  UCIQE 0.311  tutarl 0.131  yeniKrp 1.79  birleşik 0.332
+  açık: d0=0.06 d1=0.18                PSNR 18.36  SSIM 0.819  UCIQE 0.311  tutarl 0.131  yeniKrp 1.78  birleşik 0.391 ←
+  açık: d0=0.1 d1=0.25                 PSNR 18.34  SSIM 0.819  UCIQE 0.311  tutarl 0.132  yeniKrp 1.79  birleşik 0.326
+  → seçilen: açık: d0=0.06 d1=0.18
+
+4) Adaptif CLAHE
+  CLAHE şiddeti 1.0 / en büyük miktar 0.4 PSNR 18.06  SSIM 0.801  UCIQE 0.306  tutarl 0.136  yeniKrp 0.43  birleşik 0.150
+  CLAHE şiddeti 1.0 / en büyük miktar 0.6 PSNR 18.22  SSIM 0.811  UCIQE 0.308  tutarl 0.133  yeniKrp 0.49  birleşik 0.355
+  CLAHE şiddeti 1.0 / en büyük miktar 0.8 PSNR 18.36  SSIM 0.819  UCIQE 0.311  tutarl 0.131  yeniKrp 1.78  birleşik 0.485
+  CLAHE şiddeti 1.0 / en büyük miktar 1.0 PSNR 18.48  SSIM 0.826  UCIQE 0.313  tutarl 0.129  yeniKrp 4.36  birleşik 0.546
+  CLAHE şiddeti 1.5 / en büyük miktar 0.8 PSNR 18.55  SSIM 0.834  UCIQE 0.315  tutarl 0.129  yeniKrp 1.89  birleşik 0.751
+  CLAHE şiddeti 2.0 / en büyük miktar 0.6 PSNR 18.54  SSIM 0.834  UCIQE 0.315  tutarl 0.130  yeniKrp 0.53  birleşik 0.779
+  CLAHE şiddeti 2.0 / en büyük miktar 0.8 PSNR 18.68  SSIM 0.842  UCIQE 0.320  tutarl 0.127  yeniKrp 1.92  birleşik 0.943 ←
+  → seçilen: CLAHE şiddeti 2.0 / en büyük miktar 0.8
+
+5) İyi bölge koruma maskesi
+  kapalı                               PSNR 18.73  SSIM 0.844  UCIQE 0.323  tutarl 0.127  yeniKrp 2.38  birleşik 0.844 ←
+  açık: keep_t1=0.1                    PSNR 18.72  SSIM 0.843  UCIQE 0.320  tutarl 0.127  yeniKrp 1.98  birleşik 0.838
+  açık: keep_t1=0.25                   PSNR 18.68  SSIM 0.842  UCIQE 0.320  tutarl 0.127  yeniKrp 1.92  birleşik 0.736
+  açık: keep_t1=0.4                    PSNR 18.65  SSIM 0.841  UCIQE 0.319  tutarl 0.127  yeniKrp 1.89  birleşik 0.631
+  açık: keep_t1=0.6                    PSNR 18.59  SSIM 0.840  UCIQE 0.318  tutarl 0.127  yeniKrp 1.86  birleşik 0.439
+  açık: keep_t1=0.8                    PSNR 18.52  SSIM 0.838  UCIQE 0.318  tutarl 0.127  yeniKrp 1.84  birleşik 0.250
+  → seçilen: kapalı
+
+6) Gamma yolu
+  her kanala ayrı                      PSNR 18.73  SSIM 0.844  UCIQE 0.323  tutarl 0.127  yeniKrp 2.38  birleşik 0.412 ←
+  parlaklık üzerinden                  PSNR 18.63  SSIM 0.845  UCIQE 0.332  tutarl 0.133  yeniKrp 2.95  birleşik 0.237
+  → seçilen: her kanala ayrı
